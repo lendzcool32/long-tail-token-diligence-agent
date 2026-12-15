@@ -155,8 +155,9 @@ def main(argv=None):
                         help="CoinGecko API key (else COINGECKO_API_KEY env / .env)")
     parser.add_argument("--rpc-url", default=os.environ.get("SOLANA_RPC_URL", DEFAULT_RPC_URL),
                         help="Solana JSON-RPC URL (else SOLANA_RPC_URL env)")
-    parser.add_argument("--cache-dir", default=".cache",
-                        help="CoinGecko response cache dir, '' disables (default .cache)")
+    parser.add_argument("--cache-dir",
+                        default=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache"),
+                        help="CoinGecko response cache dir, '' disables (default: repo-anchored .cache)")
     args = parser.parse_args(argv)
 
     if args.wallet and (args.query or args.compare or args.watch or args.sample):

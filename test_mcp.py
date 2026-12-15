@@ -145,5 +145,14 @@ class TestMcpDispatcher(unittest.TestCase):
         self.assertIn("Score", resp["result"]["content"][0]["text"])
 
 
+    def test_days_nan_rejected(self):
+        resp = handle_message(
+            {"jsonrpc": "2.0", "id": 15, "method": "tools/call",
+             "params": {"name": "analyze_token", "arguments": {"query": "x", "days": float("nan")}}},
+            build_fn=_fake_report,
+        )
+        self.assertEqual(resp["error"]["code"], -32602)
+
+
 if __name__ == "__main__":
     unittest.main()

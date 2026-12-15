@@ -21,6 +21,7 @@ import html as html_mod
 import json
 import os
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
@@ -333,11 +334,7 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                         f"<td>{_p_txt}</td><td>{_m_txt}</td><td>{_r.get('score')}/100 {html_mod.escape(str(_r.get('band')))}</td>"
                         f"<td>{html_mod.escape(str(_top))}</td></tr>"
                     )
-                _any_sample = any(
-                    not _r.get("error") and "SAMPLE" in str((_r.get("snapshot") or {}).get("name") or "")
-                    for _r in reports)
-                _banner = ("<p><b>⚠ One row is the labelled SAMPLE fixture (live lookup failed).</b></p>"
-                           if _any_sample else "")
+                _banner = ""
                 _ok_rows = [r for r in reports if not r.get("error")]
                 _tiebreak = ""
                 if len(_ok_rows) >= 2:
@@ -366,10 +363,10 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 return
             if path == "/mcp":
                 self._send_json({
-                    "transport": "http (POST JSON-RPC 2.0) + stdio (python mcp_server.py)",
+                    "error": "Method Not Allowed: use POST /mcp (JSON-RPC 2.0) or stdio (python mcp_server.py)",
                     "tools": ["analyze_token", "compare_tokens", "check_swap_price_guard",
                               "wallet_check", "analyze_transaction", "ask_investigator"],
-                })
+                }, status=405)
                 return
             if path == "/api/report":
                 try:
@@ -513,6 +510,11 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
         def _dispatch_post(self):
             parsed = urlparse(self.path)
             if parsed.path == "/mcp":
+                _auth_token = os.environ.get("MCP_AUTH_TOKEN")
+                if _auth_token and self.headers.get("Authorization") != f"Bearer {_auth_token}":
+                    self._send_json({"jsonrpc": "2.0", "id": None,
+                                     "error": {"code": -32600, "message": "unauthorized"}}, status=401)
+                    return
                 try:
                     _len = min(max(int(self.headers.get("Content-Length") or 0), 0), 65536)
                 except (TypeError, ValueError):
@@ -523,11 +525,16 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                     self._send_json({"jsonrpc": "2.0", "id": None,
                                      "error": {"code": -32700, "message": "parse error"}}, status=400)
                     return
+                _sid = self.headers.get("Mcp-Session-Id") or (
+                    uuid.uuid4().hex if isinstance(_msg, dict) and _msg.get("method") == "initialize"
+                    else "stateless")
                 _resp = _mcp_handle_message(_msg)
                 if _resp is None:
-                    self._send(b"", "application/json", status=202)
+                    self._send(b"", "application/json", status=202,
+                               extra_headers={"Mcp-Session-Id": _sid})
                     return
-                self._send_json(_resp)
+                self._send(json.dumps(_resp), "application/json",
+                           extra_headers={"Mcp-Session-Id": _sid})
                 return
             if parsed.path not in ("/api/actions/attest", "/api/actions/price-check"):
                 self._send_json({"error": "not found"}, status=404, action_headers=True)
@@ -600,7 +607,9 @@ def main(argv=None):
     parser.add_argument("--host", default="127.0.0.1", help="default localhost only; do not expose publicly without care")
     parser.add_argument("--api-key", default=os.environ.get("COINGECKO_API_KEY"))
     parser.add_argument("--rpc-url", default=os.environ.get("SOLANA_RPC_URL", DEFAULT_RPC_URL))
-    parser.add_argument("--cache-dir", default=".cache", help="CoinGecko response cache dir ('' disables)")
+    parser.add_argument("--cache-dir",
+                        default=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache"),
+                        help="CoinGecko response cache dir ('' disables; anchored to repo dir by default)")
     args = parser.parse_args(argv)
 
     cg = CoingeckoClient(api_key=args.api_key, cache_dir=args.cache_dir or None)

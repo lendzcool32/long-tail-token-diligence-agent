@@ -1717,7 +1717,13 @@ def _sell_simulation(report, sol_client, deadline_ts=None):
                     "_provenance": jup.provenance}
         actual_usd = round(amount_raw / (10 ** int(decimals)) * price, 2)
         quote_payload = jup.quote_raw(mint, SOL_MINT, amount_raw)
+        if deadline_ts is not None and time.time() > deadline_ts:
+            return {"status": "unavailable", "note": "skipped: deadline budget reached",
+                    "_provenance": jup.provenance}
         tx_b64 = jup.swap_transaction(quote_payload, owner)
+        if deadline_ts is not None and time.time() > deadline_ts:
+            return {"status": "unavailable", "note": "skipped: deadline budget reached",
+                    "_provenance": jup.provenance}
         if not tx_b64:
             return {"status": "unavailable", "note": "Jupiter returned no swap transaction",
                     "_provenance": jup.provenance}
@@ -1868,11 +1874,15 @@ def cluster_by_funder(accounts_with_funder, supply_ui, token_created_ts=None):
             "wallets": [m.get("owner") for m in members],
             "share_pct": round(ui_sum / supply_ui * 100, 2) if supply_ui else None,
         }
-        # Infra funders (funded wallets long before this token existed) are
-        # likely exchange hot wallets — excluded from insider share.
+        # Infra funders (funded wallets long before this token existed, or
+        # funding spread over >30 days like an exchange hot wallet) are
+        # excluded from insider share.
         ats = [m.get("funding_at") for m in members if m.get("funding_at")]
         entry["_earliest_funding_at"] = min(ats) if ats else None
-        if token_created_ts and ats and min(ats) < token_created_ts - 30 * 86400:
+        if ats and token_created_ts and min(ats) < token_created_ts - 30 * 86400:
+            infra_clusters.append(entry)
+            continue
+        if ats and max(ats) - min(ats) > 30 * 86400:
             infra_clusters.append(entry)
             continue
         insider_ui += ui_sum
@@ -2257,7 +2267,7 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
             resp = cg_client._get(
                 "/simple/token_price/solana",
                 {"contract_addresses": ",".join(chunk), "vs_currencies": "usd"},
-                timeout=10, retries=1,
+                timeout=6, retries=1,
             )
         except ApiError:
             return {}  # keep partial prices from batches that succeeded
@@ -2822,7 +2832,7 @@ def build_report(query, cg_client, sol_client, days=7):
     if _stale:
         report["notes"].append(
             f"Stale cached CoinGecko data served for: {', '.join(sorted(set(_stale)))} "
-            "(live fetch failed; values may be minutes old — see provenance timestamps)."
+            "(live fetch failed; values may be up to ~24h old — see provenance timestamps)."
         )
     report["narrative"] = build_narrative(report)
     return report
@@ -3205,7 +3215,8 @@ def render_markdown(report):
         if _bundled.get("share_pct"):
             lines.append(
                 f"- Bundler-like acquisition: {_bundled['share_pct']}% of supply acquired within "
-                f"a {_bundled.get('window_seconds', 120)}s launch window"
+                f"a {_bundled.get('window_seconds', 120)}s launch window "
+                f"(token-account creation used as acquisition-time proxy)"
             )
         _devhist = report.get("developer_history") or {}
         if _devhist:

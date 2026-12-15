@@ -1134,6 +1134,38 @@ class TestDeveloperHistoryVerified(unittest.TestCase):
         self.assertEqual(hist["held_unverified_count"], 1)
 
 
+class TestPass8Fixes(unittest.TestCase):
+    def test_cluster_infra_spread_excluded(self):
+        accounts = [
+            {"owner": "W1", "ui_amount": 100.0, "funding_source": "ExchangeFunder", "funding_at": 1000000},
+            {"owner": "W2", "ui_amount": 100.0, "funding_source": "ExchangeFunder", "funding_at": 1000000 + 90 * 86400},
+            {"owner": "W3", "ui_amount": 50.0, "funding_source": "BurstFunder", "funding_at": 2000000},
+            {"owner": "W4", "ui_amount": 50.0, "funding_source": "BurstFunder", "funding_at": 2000100},
+        ]
+        out = diligence.cluster_by_funder(accounts, 1000.0, token_created_ts=2100000)
+        insider_funders = [c["funder"] for c in out["clusters"]]
+        infra_funders = [c["funder"] for c in out["infra_clusters"]]
+        self.assertIn("BurstFunder", insider_funders)
+        self.assertIn("ExchangeFunder", infra_funders)
+        self.assertEqual(out["insider_share_pct"], 10.0)
+
+    def test_sell_sim_deadline_skips(self):
+        import time as _time
+
+        report = {"snapshot": {"price_usd": 2.0, "solana_mint": "Mint111"},
+                  "mint": {"decimals": 6},
+                  "largest_accounts": [{"owner": "Wallet111", "ui_amount": 10000.0,
+                                        "classification": "wallet"}]}
+        result = diligence._sell_simulation(report, SolanaClient(), deadline_ts=_time.time() - 1)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("deadline", result["note"])
+
+    def test_system_program_constant(self):
+        self.assertEqual(len(diligence.SYSTEM_PROGRAM_ID), 32)
+        self.assertEqual(len(diligence.b58decode(diligence.SYSTEM_PROGRAM_ID)), 32)
+        self.assertEqual(diligence.SYSTEM_PROGRAM_ID, "1" * 32)
+
+
 class TestWalletHoldings(unittest.TestCase):
     def test_sums_duplicate_mint_accounts(self):
         class FakeWalletSolana(SolanaClient):
