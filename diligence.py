@@ -1232,8 +1232,11 @@ def risk_flags(snapshot, mint_info, stats, pools=None, total_pool_reserve_usd=No
     """Transparent, rule-based flags. Each dict: level/title/detail."""
     flags = []
 
-    def add(level, title, detail):
-        flags.append({"level": level, "title": title, "detail": detail})
+    def add(level, title, detail, points=None):
+        flag = {"level": level, "title": title, "detail": detail}
+        if points is not None:
+            flag["points"] = points
+        flags.append(flag)
 
     if mint_info:
         if not mint_info.get("exists"):
@@ -1287,8 +1290,10 @@ def risk_flags(snapshot, mint_info, stats, pools=None, total_pool_reserve_usd=No
                     f"uiAmount supply is {mint_info['ui_supply']:,.0f}.")
                 if snapshot.get("total_supply") and snapshot.get("circulating_supply"):
                     if snapshot["circulating_supply"] < snapshot["total_supply"]:
+                        _locked_frac = 1 - snapshot["circulating_supply"] / snapshot["total_supply"]
                         add("low", "Circulating < total supply",
-                            "Locked/unreleased supply remains; check unlock schedule.")
+                            "Locked/unreleased supply remains; check unlock schedule.",
+                            points=6 if _locked_frac > 0.5 else (4 if _locked_frac > 0.25 else 3))
 
     price = snapshot.get("price_usd")
     ath = snapshot.get("ath_usd")
@@ -1296,10 +1301,12 @@ def risk_flags(snapshot, mint_info, stats, pools=None, total_pool_reserve_usd=No
         drawdown = (ath - price) / ath * 100
         if drawdown >= 90:
             add("medium", f"{drawdown:.0f}% below all-time high",
-                f"ATH ${ath:,.4f} ({snapshot.get('ath_date') or 'date n/a'}) vs now ${price:,.4f}.")
+                f"ATH ${ath:,.4f} ({snapshot.get('ath_date') or 'date n/a'}) vs now ${price:,.4f}.",
+                points=12 if drawdown >= 95 else 10)
         elif drawdown >= 70:
             add("low", f"{drawdown:.0f}% below all-time high",
-                f"ATH ${ath:,.4f} vs now ${price:,.4f}.")
+                f"ATH ${ath:,.4f} vs now ${price:,.4f}.",
+                points=7 if drawdown >= 80 else 4)
 
     change24 = snapshot.get("change_24h_pct")
     if change24 is not None and abs(change24) >= 20:
@@ -1312,7 +1319,8 @@ def risk_flags(snapshot, mint_info, stats, pools=None, total_pool_reserve_usd=No
         ratio = volume / mcap * 100
         if ratio < 0.5:
             add("medium", f"Thin volume ($ {ratio:.2f}% of market cap / 24h)",
-                f"24h volume ${volume:,.0f} vs market cap ${mcap:,.0f}.")
+                f"24h volume ${volume:,.0f} vs market cap ${mcap:,.0f}.",
+                points=max(4.0, round(10 - ratio * 10, 1)))
 
     if stats.get("daily_return_stdev_pct") is not None and stats["daily_return_stdev_pct"] >= 8:
         add("medium", f"High volatility (stdev {stats['daily_return_stdev_pct']:.1f}% per step)",
@@ -1326,10 +1334,12 @@ def risk_flags(snapshot, mint_info, stats, pools=None, total_pool_reserve_usd=No
     if total_pool_reserve_usd is not None:
         if total_pool_reserve_usd < 100_000:
             add("medium", f"Thin total DEX liquidity (${total_pool_reserve_usd:,.0f} across top pools)",
-                "Exits of even modest size will move the price; check pool depth before sizing in.")
+                "Exits of even modest size will move the price; check pool depth before sizing in.",
+                points=12 if total_pool_reserve_usd < 10000 else 10)
         elif total_pool_reserve_usd < 1_000_000:
             add("low", f"Modest total DEX liquidity (${total_pool_reserve_usd:,.0f} across top pools)",
-                "Liquidity is workable but not deep.")
+                "Liquidity is workable but not deep.",
+                points=5 if total_pool_reserve_usd < 500000 else 3)
         reserves = [p.get("reserve_usd") or 0 for p in (pools or [])]
         if len(reserves) >= 3 and total_pool_reserve_usd > 0:
             top_share = max(reserves) / total_pool_reserve_usd * 100 if reserves else 0
@@ -1403,10 +1413,11 @@ def risk_flags(snapshot, mint_info, stats, pools=None, total_pool_reserve_usd=No
         ratio = fdv / mcap_val
         if ratio >= 10:
             add("medium", f"FDV is {ratio:.1f}x market cap",
-                f"Fully diluted valuation {_fmt_usd(fdv, 0)} vs market cap {_fmt_usd(mcap_val, 0)} — large future supply overhang.")
+                f"Fully diluted valuation {_fmt_usd(fdv, 0)} vs market cap {_fmt_usd(mcap_val, 0)} — large future supply overhang.",
+                points=12)
         elif ratio >= 3:
             add("low", f"FDV is {ratio:.1f}x market cap",
-                "Meaningful dilution overhang if max supply is ever issued.")
+                "Meaningful dilution overhang if max supply is ever issued.", points=6)
 
     # --- Official presence (only when CoinGecko fields were extracted) ---
     if ("homepage" in snapshot or "twitter" in snapshot) and not snapshot.get("homepage") and not snapshot.get("twitter"):
@@ -1439,10 +1450,12 @@ def risk_flags(snapshot, mint_info, stats, pools=None, total_pool_reserve_usd=No
             age_days = max(0.0, (now - min(created_ts)) / 86400)
             if age_days < 7:
                 add("medium", f"Oldest top pool is only {age_days:.1f} days old",
-                    "Brand-new pool liquidity: price history and exit depth are unproven.")
+                    "Brand-new pool liquidity: price history and exit depth are unproven.",
+                    points=12 if age_days < 1 else 10)
             elif age_days < 30:
                 add("low", f"Oldest top pool is {age_days:.1f} days old",
-                    "Young pool by blue-chip standards; treat early prices as fragile.")
+                    "Young pool by blue-chip standards; treat early prices as fragile.",
+                    points=5 if age_days < 14 else 3)
         total_vol24 = sum(p.get("volume24h_usd") or 0 for p in pools)
         if total_pool_reserve_usd and total_vol24 / total_pool_reserve_usd >= 5:
             add("low", f"24h pool volume is {total_vol24 / total_pool_reserve_usd:.1f}x tracked reserves",
@@ -1464,12 +1477,13 @@ def risk_flags(snapshot, mint_info, stats, pools=None, total_pool_reserve_usd=No
             raw_part = f"{top10:.1f}%" if top10 is not None else "n/a"
             detail = (f"Owner-classified wallet share within the top-10 token accounts "
                       f"(raw incl. pool vaults: {raw_part} vs wallet-classified {wallet_top10:.1f}%).")
+            _wpts = max(3, min(25, round(wallet_top10 / 4)))
             if wallet_top10 >= 80:
-                add("high", f"Wallet-classified share of top-10 accounts: {wallet_top10:.1f}%", detail)
+                add("high", f"Wallet-classified share of top-10 accounts: {wallet_top10:.1f}%", detail, points=_wpts)
             elif wallet_top10 >= 50:
-                add("medium", f"Wallet-classified share of top-10 accounts: {wallet_top10:.1f}%", detail)
+                add("medium", f"Wallet-classified share of top-10 accounts: {wallet_top10:.1f}%", detail, points=_wpts)
             elif wallet_top10 >= 25:
-                add("low", f"Wallet-classified share of top-10 accounts: {wallet_top10:.1f}%", detail)
+                add("low", f"Wallet-classified share of top-10 accounts: {wallet_top10:.1f}%", detail, points=_wpts)
         if top10 is not None and top10 >= 65 and wallet_top10 is None:
             add("medium", f"Top 10 token accounts hold {top10:.1f}% of supply (raw)",
                 "Includes pool vaults/CEX/vesting wallets, so this is an upper bound — still, exit liquidity is concentrated.")
@@ -1568,7 +1582,10 @@ _LEVEL_POINTS = {"high": 25, "medium": 10, "low": 3, "info": 0}
 
 
 def risk_score(flags):
-    score = min(100, sum(_LEVEL_POINTS.get(f["level"], 0) for f in flags))
+    # Graded flags carry explicit "points"; others use level weights.
+    # Rounded to int only at the end (component granularity preserved in sum).
+    score = int(round(min(100, sum(
+        f.get("points", _LEVEL_POINTS.get(f["level"], 0)) for f in flags))))
     if score < 20:
         band = "Low"
     elif score < 50:
