@@ -21,12 +21,16 @@ python app.py
 python agent.py jupiter-exchange-solana
 
 # Option C — tests (offline, no keys, no network)
-python -m unittest -v        # 44 tests
+python -m unittest -v        # 80+ tests
 ```
 
 Optional: copy `.env.example` to `.env` and add a free CoinGecko Demo key
 (`COINGECKO_API_KEY`) for higher limits + onchain pool/token endpoints.
-Without a key everything still works on public rate limits; affected
+Set `COINGECKO_TIER=pro` with a Pro/Analyst key to route to
+`pro-api.coingecko.com` with the `x-cg-pro-api-key` header. Every upstream
+call is recorded in a per-report provenance log (endpoint, cached/live,
+timestamp) shipped in the JSON report and the dashboard sources card.
+Without a key the core report still works on public rate limits (some onchain sections degrade to labelled notes, and `/report?demo=1` gives an instant offline SAMPLE report); affected
 sections say so explicitly instead of showing invented numbers.
 
 ## What it does
@@ -39,6 +43,12 @@ sections say so explicitly instead of showing invented numbers.
 | Top DEX pools, reserves, 24h volume, per-pool price | Memo table + dashboard | CoinGecko Onchain pools API with key; labelled GeckoTerminal public fallback without |
 | Solana mint checks: supply, decimals, **mint/freeze authority** | Memo + dashboard | Solana JSON-RPC `getAccountInfo` (jsonParsed) |
 | **Deep checks**: Token-2022 extension traps (permanent delegate, transfer hook, default-frozen, transfer fees, pausable), holder concentration (top-10 accounts), creator fingerprint (creation tx → deployer wallet history), Metaplex metadata mutability (pure-Python PDA derivation), multisig authorities | Memo + dashboard "Deep checks" card | Solana RPC + CoinGecko `top_holders` (with key) |
+| **Swap price-guard** — ALLOW/WARN/BLOCK vs your quoted price, estimated impact from deepest pool, max safe size | CLI `--price-guard`, dashboard card + presets, MCP tool, Blink endpoint | Deterministic math over report data |
+| **Wallet check** — holdings via RPC, largest few fully scored | CLI `--wallet`, dashboard `/wallet?address=` | Solana RPC `getTokenAccountsByOwner` (classic + Token-2022) |
+| **MCP server** — other agents call `analyze_token`, `compare_tokens`, `check_swap_price_guard`, `wallet_check` | `python mcp_server.py` (stdio JSON-RPC) | Same pipeline, structuredContent summaries |
+| **Solana Blinks** — `/api/actions/price-check` + `/api/actions/attest` return unsigned SPL Memo attestation transactions for wallet signing | Dashboard Blink card (`dial.to`), Actions spec headers | Pure-Python legacy tx serializer (`solana_tx.py`) |
+| **Jupiter exit simulation** — $1,000 sell quote: price impact + below-spot gap | Deep checks (best-effort) | Jupiter v6 quote API (read-only) |
+| Offline **SAMPLE demo mode** (`?demo=1` / `--sample`) — instant judge-proof UI with zero live calls | Dashboard + CLI | Deterministic labelled fixture |
 | Explainable risk score (0–100) with named flags | Everywhere | Transparent rules in `diligence.risk_flags` |
 | Same-category comparables | Memo + dashboard | CoinGecko `/coins/markets?category=` |
 | **Monitor mode**: polls on an interval, alerts on price moves ≥10%, risk-band worsening, authority appearing, pool liquidity drops ≥25% | `--watch` | Re-runs the full report; events → `watch-events.jsonl` |
@@ -53,7 +63,12 @@ python agent.py jupiter-exchange-solana                   # memo → memo.md (+ 
 python agent.py solana jupiter-exchange-solana --compare  # comparison table
 python agent.py jupiter-exchange-solana --watch --interval 60          # monitor until Ctrl+C
 python agent.py jupiter-exchange-solana --watch --interval 5 --max-checks 3   # bounded demo
-python agent.py <SOLANA_MINT>                             # raw-mint mode (RPC checks always run)
+python agent.py <SOLANA_MINT>                             # raw-mint mode (contract resolve + RPC checks)
+python agent.py --wallet <WALLET_ADDRESS>                 # wallet holdings check (largest few fully scored)
+python agent.py jupiter-exchange-solana --price-guard 0.24 --trade-usd 1000   # swap ALLOW/WARN/BLOCK gate
+python agent.py --sample                                  # offline SAMPLE memo (no live calls)
+python app.py   # then /report?demo=1 (offline SAMPLE) · /api/report?q=bonk (JSON) · /wallet?address=<pubkey>
+python mcp_server.py                                      # MCP stdio server for other agents (4 tools)
 ```
 
 ## How CoinGecko API is used (core data source)
@@ -69,6 +84,10 @@ Attributed in every memo/dashboard footer: *Market data via CoinGecko API*.
 | `GET /coins/markets?category=` | same-category comparables (capped at 3 attempts — best-effort) |
 | `GET /onchain/networks/solana/tokens/{address}` | raw-mint basics (key required, graceful note otherwise) |
 | `GET /onchain/networks/solana/tokens/{address}/pools` | top pools by reserves (key required; labelled GeckoTerminal fallback otherwise) |
+| `GET /coins/solana/contract/{address}` | resolve a raw mint to its CoinGecko listing (public, no key) |
+| `GET /coins/categories/list` | proper category-id mapping for comparables (no slug guessing) |
+| `GET /onchain/networks/solana/tokens/{address}/top_holders` | ranked holders with percentages (keyed path) |
+| `GET /onchain/networks/solana/tokens/{address}/info` | GeckoTerminal intel: GT score, honeypot flag, developer holding % (keyed path) |
 
 Reliability: bounded retries with backoff on 429/5xx (honours `Retry-After`),
 60-second disk response cache (`.cache/`, monitor mode bypasses it), and
@@ -84,8 +103,8 @@ Via public JSON-RPC (`https://api.mainnet-beta.solana.com` by default,
   freeze holder balances). Both active = scored risk flags; revoked = stated
   as a positive check, with the actual authority address shown when active.
 - `getTokenSupply` fallback; Solana Explorer links in every report.
-- `getTokenLargestAccounts` for concentration (labelled upper-bound: accounts include pool vaults/CEX wallets). Public RPC rate-limits this heavy call — the agent retries, then degrades to an explicit note; with a CoinGecko key it uses the `top_holders` endpoint instead.
-- Creation-tx tracing: paged `getSignaturesForAddress` on the mint → oldest tx fee-payer = deployer, then deployer's observed history. Capped (3×1000) — heavily traded tokens honestly report "unknown" rather than guessing.
+- `getTokenLargestAccounts` for concentration, then owner-program classification (`getMultipleAccounts`): wallet-classified (System Program) vs staked vs program vaults, so the flag uses free-to-sell share. Public RPC fast-fails this heavy call (429 after ~15s server-side) — one short attempt, then an explicit note; with a CoinGecko key the `top_holders` endpoint is used instead.
+- Creation-tx tracing: paged `getSignaturesForAddress` on the mint → oldest tx fee-payer = deployer, then deployer's observed history. Capped (2 pages × 250 signatures) — heavily traded tokens honestly report "unknown" rather than guessing.
 - Metaplex metadata PDA derived in pure Python (seeds `["metadata", program, mint]`, SHA-256 + ed25519 off-curve bump search — no SDK), then Borsh-parsed for update authority + `is_mutable`.
 - Token-2022: `jsonParsed` extensions are audited individually (permanent delegate / transfer hook / default-frozen = high flags).
 - Read-only by design: the agent never signs, holds funds, or trades —
@@ -135,12 +154,12 @@ title sequence — play it, then cut to the terminal).
 | Time | Shot | Say |
 |---|---|---|
 | 0:00–0:10 | Title animation | "Solana tokens move fast. This checks one before you buy." |
-| 0:10–0:50 | Dashboard: `python app.py`, open JUP report | KPI cards, score 6/100 Low, price chart |
+| 0:10–0:50 | Dashboard: `python app.py`, open JUP report | Gauge + flags, KPI cards, live price chart (numbers move — don't read old captures) |
 | 0:50–1:20 | Scroll: narrative + pools + deep checks | "$2.87M across top pools; authorities revoked; even Jupiter's metadata is still mutable — sourced, not asserted" |
 | 1:20–1:50 | CLI: `python agent.py solana` (native asset: no mint, honest n/a) then a raw JUP mint | Same checks via RPC keys or not |
 | 1:50–2:20 | Compare: `agent.py solana jupiter… --compare` | Side-by-side score table |
 | 2:20–2:40 | Watch: `--watch --interval 5 --max-checks 2` | "It acts on its own: alerts if price, risk band, authorities, or liquidity jump" |
-| 2:40–3:00 | `python -m unittest -v` → 44 OK; attribution footer | "Judge-runnable from this README, zero installs" |
+| 2:40–3:00 | `python -m unittest -v` → 80+ OK; attribution footer | "Judge-runnable from this README, zero installs" |
 
 Demo video link (≤3 min, anyone-with-link):
 <!-- TODO(submitter): paste YouTube/Loom/X link here before submitting. -->
@@ -168,6 +187,6 @@ app.py            dashboard server (127.0.0.1, stdlib http.server)
 dashboard.py      report → HTML renderer + inline-SVG price chart (escaped, no external assets)
 agent.py          CLI: memo / compare / watch / html+json export, .env loader
 diligence.py      CoinGecko + Solana RPC + pools clients, risk flags, narrative, alerts, cache/retries
-test_diligence.py + test_dashboard.py   22 offline tests (fixtures/mocks, no network)
+test_diligence.py + test_dashboard.py + test_mcp.py   80+ offline tests (fixtures/mocks, no network)
 assets/           demo-intro.mp4 (Blender title animation for the demo video)
 ```

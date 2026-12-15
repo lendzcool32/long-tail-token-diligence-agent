@@ -9,17 +9,23 @@ from unittest import mock
 
 import diligence
 from diligence import (
+    SYSTEM_PROGRAM_ID,
+    ApiError,
     CoingeckoClient,
     SolanaClient,
     b58decode,
     b58encode,
     build_narrative,
     chart_stats,
+    classify_concentration,
     concentration_stats,
     evaluate_alerts,
+    evaluate_price_guard,
     http_json,
     looks_like_mint,
     metadata_pda,
+    parse_gt_info,
+    parse_jupiter_quote,
     parse_largest_accounts,
     parse_metadata_account,
     parse_top_holders,
@@ -27,10 +33,12 @@ from diligence import (
     parse_pools,
     render_compare_markdown,
     render_markdown,
+    resolve_coin,
     risk_flags,
     risk_score,
     slugify,
 )
+from solana_tx import MEMO_PROGRAM_ID, build_unsigned_memo_tx
 
 
 def parsed_mint_payload(mint_authority=None, freeze_authority=None, supply="1000000000", decimals=6):
@@ -463,6 +471,249 @@ class TestHttpJsonErrorMessage(unittest.TestCase):
             with self.assertRaises(diligence.ApiError) as ctx:
                 http_json("https://example.invalid/rpc", method="POST", body={})
         self.assertIn("Invalid params: nope", str(ctx.exception))
+
+
+class TestResolveCoinSafety(unittest.TestCase):
+    class _FakeCG:
+        def __init__(self, coin_error=None, search_results=None, details=None):
+            self.coin_error = coin_error
+            self.search_results = search_results or []
+            self.details = details or {}
+
+        def coin(self, cid):
+            if cid in self.details:
+                return self.details[cid]
+            raise self.coin_error or ApiError("HTTP 404: not found")
+
+        def search(self, q):
+            return self.search_results
+
+    def test_429_propagates_never_substitutes_token(self):
+        fake = self._FakeCG(
+            coin_error=ApiError("HTTP 429 from https://api.coingecko.com: rate limited"),
+            search_results=[{"id": "barbiecrashbandicootrfk88", "symbol": "BARBIE", "name": "Barbie"}],
+        )
+        with self.assertRaises(ApiError):
+            resolve_coin(fake, "solana")
+
+    def test_404_search_requires_exact_match(self):
+        fake = self._FakeCG(search_results=[
+            {"id": "pepe-on-ethereum", "symbol": "PEPE", "name": "Pepe"},
+        ], details={"pepe-on-ethereum": {"id": "pepe-on-ethereum", "platforms": {}}})
+        # exact symbol match on the only result -> accepted
+        cid, _ = resolve_coin(fake, "PEPE")
+        self.assertEqual(cid, "pepe-on-ethereum")
+
+    def test_404_no_exact_match_rejected(self):
+        fake = self._FakeCG(search_results=[
+            {"id": "something-else", "symbol": "ELSE", "name": "Else"},
+        ])
+        with self.assertRaises(ApiError) as ctx:
+            resolve_coin(fake, "solana")
+        self.assertIn("no exact CoinGecko match", str(ctx.exception))
+
+    def test_ambiguous_prefers_solana_platform(self):
+        fake = self._FakeCG(search_results=[
+            {"id": "pepe-on-ethereum", "symbol": "PEPE", "name": "Pepe"},
+            {"id": "pepe-on-solana", "symbol": "PEPE", "name": "Pepe"},
+        ], details={
+            "pepe-on-ethereum": {"id": "pepe-on-ethereum", "platforms": {"ethereum": "0xabc"}},
+            "pepe-on-solana": {"id": "pepe-on-solana", "platforms": {"solana": "Mint111"}},
+        })
+        cid, _ = resolve_coin(fake, "PEPE")
+        self.assertEqual(cid, "pepe-on-solana")
+
+
+class TestMintGuard(unittest.TestCase):
+    def test_non_mint_account_not_reported_safe(self):
+        payload = {"result": {"value": {
+            "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+            "data": {"parsed": {"type": "account", "info": {"mint": "X", "owner": "W1",
+                     "tokenAmount": {"uiAmount": 5, "decimals": 6}}}}}}}
+        parsed = parse_mint_account(payload)
+        self.assertFalse(parsed["exists"])
+        flags = risk_flags({}, parsed, {})
+        self.assertFalse(any("revoked" in f["title"] for f in flags))
+
+    def test_missing_decimals_ui_supply_is_none_not_string(self):
+        payload = parsed_mint_payload()
+        del payload["result"]["value"]["data"]["parsed"]["info"]["decimals"]
+        parsed = parse_mint_account(payload)
+        self.assertTrue(parsed["exists"])
+        self.assertIsNone(parsed["ui_supply"])
+
+
+class TestTransportHardening(unittest.TestCase):
+    def test_negative_retry_after_does_not_crash(self):
+        import email.message
+
+        def make_err():
+            body = io.BytesIO(b'{"error":{"code":429,"message":"slow down"}}')
+            hdrs = email.message.Message()
+            hdrs["Retry-After"] = "-5"
+            return urllib.error.HTTPError("https://example.invalid/x", 429, "Too Many Requests", hdrs, body)
+
+        with mock.patch.object(diligence.urllib.request, "urlopen", side_effect=lambda *a, **k: (_ for _ in ()).throw(make_err())):
+            with self.assertRaises(ApiError):
+                http_json("https://example.invalid/x", retries=1)
+
+    def test_provenance_capped(self):
+        client = CoingeckoClient(cache_dir=None)
+        for _ in range(600):
+            client._log_provenance("coingecko", "/ping", False)
+        self.assertLessEqual(len(client.provenance), 500)
+
+
+class TestMultisigAndStablecoinDowngrades(unittest.TestCase):
+    def test_multisig_downgrades_both_authorities(self):
+        mint = {"exists": True, "freeze_authority": "F111", "mint_authority": "M111", "extensions": []}
+        details = {"freeze": {"m": 2, "n": 3}, "mint": {"m": 3, "n": 5}}
+        flags = risk_flags({}, mint, {}, authority_details=details)
+        by_title = {f["title"]: f["level"] for f in flags}
+        self.assertEqual(by_title.get("Freeze authority still active"), "medium")
+        self.assertEqual(by_title.get("Mint authority still active"), "low")
+
+    def test_stablecoin_downgrades(self):
+        mint = {"exists": True, "freeze_authority": "F111", "mint_authority": "M111", "extensions": []}
+        flags = risk_flags({"categories": ["Stablecoins"]}, mint, {})
+        by_title = {f["title"]: f["level"] for f in flags}
+        self.assertEqual(by_title.get("Freeze authority still active"), "medium")
+        self.assertEqual(by_title.get("Mint authority still active"), "low")
+
+    def test_unknown_authorities_not_flagged_active(self):
+        mint = {"exists": True, "freeze_authority": None, "mint_authority": None,
+                "authorities_unknown": True, "extensions": []}
+        flags = risk_flags({}, mint, {})
+        titles = " ".join(f["title"] for f in flags)
+        self.assertIn("could not be verified", titles)
+        self.assertNotIn("revoked", titles)
+
+
+class TestPriceGuardMath(unittest.TestCase):
+    def _rep(self, price=1.0, band="Low", pools=None):
+        rep = _report(price=price, band=band)
+        rep["pools"] = pools or [{"reserve_usd": 100000.0}]
+        rep["flags"] = []
+        return rep
+
+    def test_token_side_depth_impact_blocks(self):
+        # $100k total pool value ~= $50k token side; $10k sell = 16.7% impact
+        guard = evaluate_price_guard(self._rep(), 1.0, 10000)
+        self.assertEqual(guard["verdict"], "BLOCK")
+        self.assertAlmostEqual(guard["estimated_impact_pct"], 16.667, places=2)
+
+    def test_negative_trade_blocked(self):
+        guard = evaluate_price_guard(self._rep(), 1.0, -5000)
+        self.assertEqual(guard["verdict"], "BLOCK")
+
+    def test_clean_small_trade_allows(self):
+        guard = evaluate_price_guard(self._rep(), 1.01, 100)
+        self.assertEqual(guard["verdict"], "ALLOW")
+
+    def test_bad_quote_blocks(self):
+        guard = evaluate_price_guard(self._rep(), 1.20, 100)
+        self.assertEqual(guard["verdict"], "BLOCK")
+
+
+class TestClassificationAndParsers(unittest.TestCase):
+    def test_classify_wallet_vs_vault(self):
+        accounts = [
+            {"address": "T1", "ui_amount": 100.0},
+            {"address": "T2", "ui_amount": 300.0},
+            {"address": "T3", "ui_amount": 50.0},
+        ]
+        owners = {"T1": "W1", "T2": "V1", "T3": "W2"}
+        programs = {"W1": SYSTEM_PROGRAM_ID, "V1": "Raydium111", "W2": SYSTEM_PROGRAM_ID}
+        enriched, stats = classify_concentration(accounts, owners, programs, 1000.0)
+        by_addr = {a["address"]: a["classification"] for a in enriched}
+        self.assertEqual(by_addr["T1"], "wallet")
+        self.assertEqual(by_addr["T2"], "program_vault")
+        self.assertEqual(stats["wallet_top10_pct"], 15.0)
+
+    def test_concentration_raw_flag_still_fires_with_wallet_stats(self):
+        flags = risk_flags({}, None, {}, concentration={"top10_pct": 95.0, "wallet_top10_pct": 0.0})
+        self.assertTrue(any("(raw)" in f["title"] for f in flags))
+
+    def test_gt_and_jupiter_parsers(self):
+        gt = parse_gt_info({"data": {"attributes": {
+            "gt_score": "82", "is_honeypot": False,
+            "developer_holding_percentage": "4.2", "holders": 123}}})
+        self.assertEqual(gt["gt_score"], 82.0)
+        self.assertFalse(gt["is_honeypot"])
+        quote = parse_jupiter_quote({"outAmount": "999", "priceImpactPct": "0.5",
+                                      "routePlan": [{}, {}]})
+        self.assertEqual(quote["route_steps"], 2)
+        self.assertEqual(quote["price_impact_pct"], 0.5)
+
+    def test_top_holders_ui_units(self):
+        payload = {"data": {"attributes": {"holders": [
+            {"address": "H1", "ui_amount": 500.0},
+        ]}}}
+        accounts, conc = parse_top_holders(payload, supply_ui=1000.0)
+        self.assertEqual(conc["top1_pct"], 50.0)
+
+    def test_metadata_many_creators_bails(self):
+        def s(text):
+            raw = text.encode()
+            return len(raw).to_bytes(4, "little") + raw
+
+        data = bytes([1]) + bytes([7] * 32) + bytes([9] * 32)
+        data += s("T") + s("T") + s("u")
+        data += (0).to_bytes(2, "little")
+        data += bytes([1]) + (40).to_bytes(4, "little")
+        data += bytes([3] * 32 + [1, 2]) * 40
+        data += bytes([1, 0])
+        parsed = parse_metadata_account(data)
+        self.assertIsNotNone(parsed["parse_error"])
+
+    def test_liquidity_drop_to_zero_alerts(self):
+        alerts = evaluate_alerts(_report(reserve=100000), _report(reserve=0))
+        self.assertTrue(any("LIQUIDITY" in a for a in alerts))
+
+    def test_no_pools_flag(self):
+        flags = risk_flags({"price_usd": 1.0}, None, {}, pools=[], pools_checked=True)
+        self.assertTrue(any("No DEX pools found" in f["title"] for f in flags))
+
+    def test_tier_routing(self):
+        client = CoingeckoClient(api_key="secret", tier="pro")
+        self.assertIn("pro-api.coingecko.com", client.base_url)
+        self.assertEqual(client._headers(), {"x-cg-pro-api-key": "secret"})
+
+
+class TestSolanaTxSerializer(unittest.TestCase):
+    def test_unsigned_memo_layout(self):
+        import base64 as b64
+
+        tx_b64 = build_unsigned_memo_tx(JUP_MINT, JUP_MINT, "hello memo")
+        raw = b64.b64decode(tx_b64)
+        self.assertEqual(raw[0], 1)
+        self.assertEqual(raw[1:65], b"\x00" * 64)
+        self.assertEqual(raw[65:68], bytes([1, 0, 1]))
+        self.assertEqual(raw[69:101], b58decode(JUP_MINT))
+        self.assertEqual(raw[101:133], b58decode(MEMO_PROGRAM_ID))
+        self.assertTrue(raw.endswith(b"hello memo"))
+
+    def test_invalid_fee_payer_rejected(self):
+        with self.assertRaises(ValueError):
+            build_unsigned_memo_tx("abc", JUP_MINT, "x")
+
+
+class TestWalletHoldings(unittest.TestCase):
+    def test_sums_duplicate_mint_accounts(self):
+        class FakeWalletSolana(SolanaClient):
+            def rpc(self, method, params):
+                if params[1].get("programId") == "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA":
+                    return {"result": {"value": [
+                        {"data": {"parsed": {"info": {"mint": "MintA", "tokenAmount": {"uiAmount": 5, "decimals": 6}}}}},
+                        {"data": {"parsed": {"info": {"mint": "MintA", "tokenAmount": {"uiAmount": 7, "decimals": 6}}}}},
+                        {"data": {"parsed": {"info": {"mint": "MintB", "tokenAmount": {"uiAmount": 1, "decimals": 0}}}}},
+                    ]}}
+                return {"result": {"value": []}}
+
+        holdings = FakeWalletSolana().wallet_holdings("Wallet111")
+        by_mint = {h["mint"]: h["ui_amount"] for h in holdings}
+        self.assertEqual(by_mint["MintA"], 12.0)  # summed, not first-only
+        self.assertEqual(by_mint["MintB"], 1.0)
 
 
 if __name__ == "__main__":

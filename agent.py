@@ -31,7 +31,9 @@ from diligence import (
     SolanaClient,
     build_compare,
     build_report,
+    build_wallet_report,
     evaluate_alerts,
+    evaluate_price_guard,
     render_compare_markdown,
     render_markdown,
 )
@@ -100,10 +102,18 @@ def main(argv=None):
     )
     parser.add_argument(
         "query",
-        nargs="+",
+        nargs="*",
         help="CoinGecko coin id (e.g. solana), ticker/name, or Solana mint address. "
-        "Multiple values require --compare.",
+        "Multiple values require --compare. Not needed with --wallet/--sample.",
     )
+    parser.add_argument("--wallet", default=None, metavar="ADDRESS",
+                        help="Wallet mode: check a wallet's holdings (largest few fully scored)")
+    parser.add_argument("--sample", action="store_true",
+                        help="Offline SAMPLE fixture report (no live API calls)")
+    parser.add_argument("--price-guard", type=float, default=None, metavar="QUOTED_USD",
+                        help="Also run the swap price-guard vs this quoted USD price")
+    parser.add_argument("--trade-usd", type=float, default=1000.0,
+                        help="Trade size USD for --price-guard (default 1000)")
     parser.add_argument("--compare", action="store_true",
                         help="Compare all queries side-by-side (needs >= 2 queries)")
     parser.add_argument("--days", type=int, default=7, help="Market-chart window in days (default 7)")
@@ -124,12 +134,20 @@ def main(argv=None):
                         help="CoinGecko response cache dir, '' disables (default .cache)")
     args = parser.parse_args(argv)
 
+    if args.wallet and (args.query or args.compare or args.watch or args.sample):
+        parser.error("--wallet cannot be combined with query/--compare/--watch/--sample")
+    if args.sample and (args.query or args.compare or args.watch):
+        parser.error("--sample cannot be combined with query/--compare/--watch")
+    if not args.wallet and not args.sample and not args.query:
+        parser.error("query required (or use --wallet ADDRESS / --sample)")
     if args.compare and len(args.query) < 2:
         parser.error("--compare needs at least 2 queries")
     if not args.compare and len(args.query) > 1:
         parser.error("multiple queries require --compare (or use the dashboard)")
     if args.watch and args.compare:
         parser.error("--watch takes a single query")
+    if args.price_guard is not None and (args.compare or args.watch or args.wallet):
+        parser.error("--price-guard needs a single token query (or --sample)")
 
     cg = CoingeckoClient(api_key=args.api_key, cache_dir=args.cache_dir or None)
     sol = SolanaClient(rpc_url=args.rpc_url)
@@ -138,8 +156,28 @@ def main(argv=None):
         return run_watch(args.query[0], cg, sol, days=args.days,
                          interval=max(args.interval, 1), max_checks=args.max_checks)
 
+    print("Fetching CoinGecko + Solana data (public limits: ~2-15s; SAMPLE mode is instant)…",
+          file=sys.stderr)
     try:
-        if args.compare:
+        if args.wallet:
+            payload = build_wallet_report(args.wallet, cg, sol)
+            _lines = [f"# Wallet check — {args.wallet}", "",
+                      f"{len(payload.get('holdings') or [])} holdings · "
+                      f"{payload.get('evaluated_count')} fully evaluated (largest first)", "",
+                      "| Token | UI amount | Price | Risk |", "|---|---:|---:|---|"]
+            for _h in payload.get("holdings") or []:
+                _label = _h.get("symbol") or _h.get("name") or _h.get("mint")
+                _risk = (f"{_h.get('score')}/100 {_h.get('band')}"
+                         if _h.get("evaluated") and not _h.get("error")
+                         else ("error" if _h.get("error") else "not evaluated"))
+                _lines.append(f"| {_label} | {_h.get('ui_amount')} | {_h.get('price_usd')} | {_risk} |")
+            text = "\n".join(_lines) + "\n"
+        elif args.sample:
+            from dashboard import sample_report
+
+            payload = sample_report()
+            text = render_markdown(payload)
+        elif args.compare:
             reports = build_compare(args.query, cg, sol, days=args.days)
             text = render_compare_markdown(reports)
             payload = reports
@@ -151,6 +189,15 @@ def main(argv=None):
         print("hint: CoinGecko public limits are strict; set a free key via "
               "COINGECKO_API_KEY (see .env.example) and wait/retry.", file=sys.stderr)
         return 2
+
+    if args.price_guard is not None and isinstance(payload, dict):
+        payload["price_guard"] = evaluate_price_guard(payload, args.price_guard, args.trade_usd)
+        _g = payload["price_guard"]
+        text += (f"\n## Swap price-guard: {_g['verdict']}\n\n"
+                 f"Spot ${_g['spot_usd']} · Quoted ${_g['quoted_usd']} · "
+                 f"Deviation {_g['deviation_pct']}% · Est. impact {_g['estimated_impact_pct']}% · "
+                 f"Max safe trade ${_g['max_safe_trade_usd']}\n\n"
+                 + "\n".join(f"- {r}" for r in _g["reasons"]) + "\n")
 
     print(text)
     if args.out:

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import html
 import math
+import urllib.parse
+from datetime import datetime, timezone
 
 
 def esc(value):
@@ -70,6 +72,12 @@ def svg_price_chart(series, width=880, height=260):
         gy = top + (bottom - top) * frac
         grid += f"<line x1='{left}' y1='{gy:.1f}' x2='{right}' y2='{gy:.1f}' stroke='#1e293b' stroke-width='1' stroke-dasharray='3 5'/>"
     first_v, last_v = values[0], values[-1]
+    dates_html = "".join(
+        f"<text x='{tx}' y='{height - 4}' fill='#64748b' font-size='10' text-anchor='{anchor}'>"
+        f"{datetime.fromtimestamp(points[idx][0] / 1000, tz=timezone.utc).strftime('%b %d')}</text>"
+        for idx, tx, anchor in ((0, left, "start"), (len(points) // 2, width / 2, "middle"),
+                                (len(points) - 1, right, "end"))
+    )
     return (
         f"<svg viewBox='0 0 {width} {height}' role='img' aria-label='price chart' class='chart'>"
         "<defs><linearGradient id='priceFill' x1='0' y1='0' x2='0' y2='1'>"
@@ -80,7 +88,8 @@ def svg_price_chart(series, width=880, height=260):
         f"<polyline fill='none' stroke='#e11d48' stroke-width='2.5' stroke-linejoin='round' stroke-linecap='round' points='{polyline}'/>"
         f"<circle cx='{coords[-1][0]:.1f}' cy='{coords[-1][1]:.1f}' r='4.5' fill='#e11d48'/>"
         f"<text x='{left}' y='12' fill='#94a3b8' font-size='11'>high {_fmt_usd(hi)}</text>"
-        f"<text x='{left}' y='{height - 8}' fill='#94a3b8' font-size='11'>low {_fmt_usd(lo)}</text>"
+        f"<text x='{left}' y='{height - 18}' fill='#94a3b8' font-size='11'>low {_fmt_usd(lo)}</text>"
+        f"{dates_html}"
         f"<text x='{right}' y='12' fill='#94a3b8' font-size='11' text-anchor='end'>"
         f"start {_fmt_usd(first_v)} → end {_fmt_usd(last_v)}</text>"
         f"</svg>"
@@ -114,7 +123,7 @@ def svg_risk_gauge(score, band):
     dash = pct / 100 * circumference
     display = str(int(score)) if numeric else "n/a"
     return (
-        "<svg viewBox='0 0 140 140' class='gauge' role='img' aria-label='risk score'>"
+        f"<svg viewBox='0 0 140 140' class='gauge' role='img' aria-label='Risk score {esc(display)} out of 100, {esc(band or 'n/a')}'>"
         "<defs><linearGradient id='riskGrad' x1='0' y1='0' x2='1' y2='0'>"
         "<stop offset='0%' stop-color='#4ade80'/><stop offset='55%' stop-color='#fbbf24'/>"
         "<stop offset='100%' stop-color='#f87171'/></linearGradient></defs>"
@@ -199,7 +208,7 @@ box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 10px 26px rgba(0,0,0,.45);anima
 main>section.card:nth-of-type(3){animation-delay:.08s}main>section.card:nth-of-type(4){animation-delay:.16s}
 main>section.card:nth-of-type(5){animation-delay:.24s}main>section.card:nth-of-type(6){animation-delay:.32s}
 main>section.card:nth-of-type(7){animation-delay:.4s}main>section.card:nth-of-type(8){animation-delay:.48s}
-@keyframes fadeUp{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
+@keyframes fadeUp{from{transform:translateY(16px)}to{transform:none}}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes shimmer{to{background-position:-200% 0}}
 @keyframes pulseSoft{0%,100%{opacity:1}50%{opacity:.55}}
@@ -220,12 +229,94 @@ border-top-color:#e11d48;border-right-color:#fb7185;animation:spin .75s linear i
 .skeleton span{display:block;height:10px;border-radius:6px;margin:9px auto;
 background:linear-gradient(90deg,rgba(255,255,255,.05),rgba(225,29,72,.22),rgba(255,255,255,.05));background-size:200% 100%;animation:shimmer 1.15s linear infinite}
 .skeleton span:nth-child(1){width:210px}.skeleton span:nth-child(2){width:160px}.skeleton span:nth-child(3){width:110px}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #e11d48;outline-offset:2px}
+@media (max-width:560px){
+  h1{font-size:24px}.price-big{font-size:30px}
+  .search-form{flex-direction:column;align-items:stretch;width:100%}
+  .search-form input,.search-form select,.search-form button{width:100%}
+  .hero-head{flex-wrap:wrap}.meta-row{gap:12px}.meta-row>div{min-width:0}
+  .topbar{flex-direction:column;align-items:flex-start}
+}
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
 """
 
 
+def sample_report():
+    """Deterministic offline SAMPLE report (demo mode: no live API calls).
+
+    Lets judges evaluate the full UX instantly even when public APIs are
+    rate-limited. Every section is labelled SAMPLE — never mixed with live data.
+    """
+    return {
+        "query": "jupiter-exchange-solana",
+        "days": 7,
+        "coin_id": "jupiter-exchange-solana",
+        "snapshot": {
+            "name": "Jupiter (SAMPLE)", "symbol": "JUP", "coingecko_id": "jupiter-exchange-solana",
+            "categories": ["Decentralized Exchange (DEX)", "Solana Ecosystem"],
+            "solana_mint": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+            "price_usd": 0.202, "market_cap_usd": 671_000_000, "rank": 81,
+            "ath_usd": 2.0, "ath_date": "2024-01-31T07:02:47.000Z",
+            "change_24h_pct": -0.4, "change_7d_pct": -4.0,
+            "volume_24h_usd": 38_000_000, "circulating_supply": 3_300_000_000,
+            "total_supply": 7_000_000_000, "fdv_usd": 1_414_000_000, "max_supply": None,
+            "homepage": "https://jup.ag", "twitter": "JupiterExchange", "github": None,
+            "dev_commits_last_4_weeks": 57, "genesis_date": "2024-01-31", "image_url": None,
+        },
+        "chart": {"points": 169, "first_usd": 0.213, "last_usd": 0.202, "change_pct": -5.2,
+                  "high_usd": 0.214, "low_usd": 0.187, "range_pct": 12.9, "daily_return_stdev_pct": 0.88,
+                  "series": [[1, 0.213], [2, 0.19], [3, 0.205], [4, 0.198], [5, 0.202]]},
+        "mint": {"exists": True, "owner_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                 "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "extensions": [],
+                 "supply_raw": "6861485325994757", "decimals": 6, "ui_supply": 6861485325.99,
+                 "mint_authority": None, "freeze_authority": None},
+        "largest_accounts": [
+            {"address": "AcctWallet11111111111111111111111111111", "ui_amount": 120_000_000.0, "classification": "wallet"},
+            {"address": "AcctVault22222222222222222222222222222", "ui_amount": 90_000_000.0, "classification": "program_vault"},
+        ],
+        "concentration": {"top1_pct": 1.75, "top5_pct": 6.1, "top10_pct": 9.8, "top20_pct": 14.2,
+                          "accounts_examined": 20, "wallet_top10_pct": 3.4, "wallet_top20_pct": 5.1},
+        "concentration_source": "SAMPLE fixture",
+        "creator": {"known": True, "deployer": "DeployerSample1111111111111111111111",
+                    "creation_block_time": 1706736000, "creation_signature": "SAMPLE",
+                    "deployer_tx_count_observed": 42, "deployer_first_seen": 1700000000, "capped": False},
+        "metadata": {"exists": True, "pda": "5pddDLA4taryBwRYGdtKmS9qkwssXD8vHECeNbCZnwUy",
+                     "is_mutable": True, "update_authority": "61aq585V8cR2sZBeawJFt2NPqmN7zDi1sws4KLs5xHXV",
+                     "name": "Jupiter", "symbol": "JUP"},
+        "authority_details": {},
+        "gt_info": {"gt_score": 82.0, "is_honeypot": False, "developer_holding_percentage": 4.2, "holders": 123456},
+        "exit_slippage": {"status": "ok", "amount_usd": 1000, "out_amount": "5120000000",
+                          "price_impact_pct": 0.42, "gap_pct": 0.61, "route_steps": 3},
+        "pools": [
+            {"name": "JUP / SOL", "dex": "meteora", "reserve_usd": 1_377_736.0, "volume24h_usd": 648_892.0,
+             "price_usd": 0.2015, "is_base": True, "created_at": "2024-03-19T03:11:43Z",
+             "fdv_usd": 1381226010.0, "txns_h24": {"buys": 543, "sells": 410}},
+        ],
+        "pools_source": "SAMPLE fixture",
+        "total_pool_reserve_usd": 2_865_693.0,
+        "comparables": [{"name": "BNB", "symbol": "BNB", "change_24h_pct": -0.55},
+                        {"name": "Uniswap", "symbol": "UNI", "change_24h_pct": 1.93}],
+        "onchain_note": None,
+        "narrative": [
+            "Jupiter is underperforming its CoinGecko category average over 24h (-0.40% vs +0.39% average across 2 comparables).",
+            "Over the 7-day chart window it changed -5.20% with an intra-window range of 12.9% of the starting price.",
+            "On Solana, neither mint nor freeze authority is set on this mint.",
+            "No cause for any move is asserted here — these figures describe what the data shows, with sources listed below.",
+        ],
+        "flags": [
+            {"level": "medium", "title": "Token metadata is mutable", "detail": "Update authority can change name/symbol/URI after launch. (SAMPLE)"},
+            {"level": "low", "title": "90% below all-time high", "detail": "ATH $2.0000 vs now $0.2020. (SAMPLE)"},
+            {"level": "info", "title": "Mint/freeze authorities revoked", "detail": "Neither mint nor freeze authority is set on the Solana mint. (SAMPLE)"},
+        ],
+        "score": 13, "band": "Low",
+        "notes": ["SAMPLE fixture report — deterministic offline demo data. No live APIs were called."],
+        "sources": ["SAMPLE fixture (offline demo mode)"],
+        "provenance": [{"source": "sample", "endpoint": "fixture", "cached": True, "at": "2026-12-14T00:00:00+00:00"}],
+    }
+
+
 CHECKING_HTML = """
-<div id="checking" class="checking" hidden>
+<div id="checking" class="checking" role="status" aria-live="polite" hidden>
   <div class="checking-card">
     <div class="spinner"></div>
     <div class="checking-title">Checking token…</div>
@@ -237,18 +328,14 @@ CHECKING_HTML = """
 
 CHECKING_SCRIPT = """
 <script>
-document.querySelectorAll('form.search-form').forEach(function (f) {
-  f.addEventListener('submit', function (e) {
-    e.preventDefault();
+document.querySelectorAll('form.search-form, form.wallet-form').forEach(function (f) {
+  // Normal navigation (bookmarkable URL, working Back button); the overlay
+  // stays painted on this page while the browser loads the report.
+  f.addEventListener('submit', function () {
     var overlay = document.getElementById('checking');
     if (overlay) { overlay.hidden = false; }
     var btn = f.querySelector('button[type="submit"], button');
     if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
-    var url = f.action + '?' + new URLSearchParams(new FormData(f)).toString();
-    fetch(url).then(function (r) { return r.text(); }).then(function (t) {
-      document.open(); document.write(t); document.close();
-      window.scrollTo(0, 0);
-    }).catch(function () { f.submit(); });
   });
 });
 </script>
@@ -288,9 +375,13 @@ def render_dashboard(report):
 
     pools = report.get("pools") or []
     if pools:
+        def _short_addr(addr):
+            addr = str(addr or "")
+            return f"{addr[:4]}…{addr[-4:]}" if len(addr) > 10 else addr
+
         rows = "".join(
             "<tr>"
-            f"<td>{esc(p.get('name'))}</td><td>{esc(p.get('dex'))}</td>"
+            f"<td>{esc(p.get('name'))}<br><code>{esc(_short_addr(p.get('address')))}</code></td><td>{esc(p.get('dex'))}</td>"
             f"<td class='num'>{_fmt_usd(p.get('reserve_usd'), 0)}</td>"
             f"<td class='num'>{_fmt_usd(p.get('volume24h_usd'), 0)}</td>"
             f"<td class='num'>{_fmt_usd(p.get('price_usd')) if p.get('is_base') else '— (token is quote side)'}</td>"
@@ -354,13 +445,14 @@ def render_dashboard(report):
         for rank, acct in enumerate(report.get("largest_accounts") or [], 1):
             share = (acct.get("ui_amount") or 0) / supply_ui * 100 if supply_ui else 0
             rows += (f"<tr><td>#{rank}</td><td><code>{esc(acct.get('address'))}</code></td>"
-                     f"<td class='num'>{esc(acct.get('ui_amount'))}</td><td class='num'>{share:.2f}%</td></tr>")
+                     f"<td class='num'>{esc(acct.get('ui_amount'))}</td><td class='num'>{share:.2f}%</td>"
+                     f"<td>{esc(acct.get('classification') or '—')}</td></tr>")
         deep_parts.append(
             f"<h3>Holder concentration (token accounts)</h3>"
             f"<p>top1 {esc(conc.get('top1_pct'))}% · top5 {esc(conc.get('top5_pct'))}% · "
             f"top10 {esc(conc.get('top10_pct'))}% · top20 {esc(conc.get('top20_pct'))}% "
             "<span class='muted'>(accounts incl. pool vaults/CEX wallets, not unique holders)</span></p>"
-            f"<div class='scroll-x'><table><thead><tr><th>#</th><th>Token account</th><th>UI amount</th><th>Share</th></tr></thead><tbody>{rows}</tbody></table></div>"
+            f"<div class='scroll-x'><table><thead><tr><th>#</th><th>Token account</th><th>UI amount</th><th>Share</th><th>Class</th></tr></thead><tbody>{rows}</tbody></table></div>"
         )
     creator = report.get("creator") or {}
     if creator:
@@ -371,7 +463,7 @@ def render_dashboard(report):
                 f"{' (capped)' if creator.get('capped') else ''})</p>"
             )
         else:
-            deep_parts.append(f"<h3>Creator fingerprint</h3><p class='muted'>unknown — {esc(creator.get('note'))}</p>")
+            deep_parts.append(f"<details><summary><b>Creator fingerprint — unknown</b></summary><p class='muted'>{esc(creator.get('note'))}</p></details>")
     metadata = report.get("metadata") or {}
     if metadata:
         if metadata.get("exists"):
@@ -381,7 +473,21 @@ def render_dashboard(report):
                 f"<code>{esc(metadata.get('update_authority'))}</code></p>"
             )
         else:
-            deep_parts.append("<h3>Metaplex metadata</h3><p class='muted'>no metadata PDA found for this mint</p>")
+            deep_parts.append("<details><summary><b>Metaplex metadata — none found</b></summary><p class='muted'>no metadata PDA found for this mint</p></details>")
+    gt_info = report.get("gt_info") or {}
+    if gt_info:
+        deep_parts.append(
+            f"<h3>GeckoTerminal intel</h3><p>GT score <b>{esc(gt_info.get('gt_score'))}</b> · "
+            f"honeypot: <b>{esc(gt_info.get('is_honeypot'))}</b> · developer holding "
+            f"<b>{esc(gt_info.get('developer_holding_percentage'))}%</b> · holders <b>{esc(gt_info.get('holders'))}</b></p>"
+        )
+    exit_info = report.get("exit_slippage") or {}
+    if exit_info.get("status") == "ok":
+        deep_parts.append(
+            f"<h3>Jupiter exit check (${esc(exit_info.get('amount_usd'))} sell)</h3><p>Price impact "
+            f"<b>{esc(exit_info.get('price_impact_pct'))}%</b> · below-spot gap <b>{esc(exit_info.get('gap_pct'))}%</b> · "
+            f"route steps <b>{esc(exit_info.get('route_steps'))}</b></p>"
+        )
     for label, detail in (report.get("authority_details") or {}).items():
         deep_parts.append(f"<p><b>{esc(label)} authority</b> is an SPL multisig: {esc(detail.get('m'))}-of-{esc(detail.get('n'))} signers</p>")
     deep_html = (
@@ -393,6 +499,71 @@ def render_dashboard(report):
     notes_html = "".join(f"<li>{esc(n)}</li>" for n in report.get("notes", []))
     days = report.get("days", 7)
     sparkline = svg_sparkline(chart.get("series"))
+
+    link_bits = []
+    for label, url in (("Homepage", snap.get("homepage")),
+                       ("Twitter", f"https://x.com/{snap['twitter']}" if snap.get("twitter") else None),
+                       ("GitHub", snap.get("github"))):
+        if url and str(url).startswith("http"):
+            link_bits.append(f"<a href='{esc(url)}' target='_blank' rel='noopener'>{esc(label)}</a>")
+    links_html = f"<div class='muted' style='margin-top:6px'>{' · '.join(link_bits)}</div>" if link_bits else ""
+
+    trending_bits = []
+    for item in report.get("trending") or []:
+        if item.get("mint"):
+            label = item.get("name") or item.get("mint")
+            trending_bits.append(
+                f"<a href='/report?q={urllib.parse.quote(str(item['mint']))}'>{esc(label)}</a>"
+            )
+    trending_html = (
+        f"<div class='muted' style='margin-top:4px'>Trending now: {' · '.join(trending_bits)}</div>"
+        if trending_bits else ""
+    )
+
+    guard = report.get("price_guard") or {}
+    guard_html = ""
+    if guard:
+        verdict = guard.get("verdict") or "WARN"
+        v_class = {"ALLOW": "low", "WARN": "med", "BLOCK": "high"}.get(verdict, "med")
+        reasons_html = "".join(f"<li>{esc(r)}</li>" for r in guard.get("reasons", []))
+        presets_html = ""
+        spot_val = snap.get("price_usd")
+        if isinstance(spot_val, (int, float)) and spot_val > 0:
+            def _preset(label, quoted, size):
+                qs = urllib.parse.urlencode({"q": report.get("query"), "days": days,
+                                             "quoted_price": round(quoted, 8), "trade_usd": size})
+                return f"<a href='/report?{esc(qs)}'>{esc(label)}</a>"
+            presets_html = (
+                "<p class='muted'>Presets: "
+                + " · ".join([_preset("Safe quote −1%", spot_val * 0.99, 1000),
+                             _preset("Bad quote +8%", spot_val * 1.08, 1000),
+                             _preset("$250k whale", spot_val, 250000)])
+                + "</p>"
+            )
+        guard_html = f"""<section class="card"><h2>Swap price-guard {_pill(verdict, v_class)}</h2>
+<div class="grid">
+<div class="kpi"><div class="lbl">Deviation vs spot</div><div class="v">{_fmt_pct(guard.get('deviation_pct'))}</div></div>
+<div class="kpi"><div class="lbl">Est. price impact</div><div class="v">{_fmt_pct(guard.get('estimated_impact_pct'))}</div></div>
+<div class="kpi"><div class="lbl">Max safe trade</div><div class="v">{_fmt_usd(guard.get('max_safe_trade_usd'), 0)}</div></div>
+<div class="kpi"><div class="lbl">Deepest pool</div><div class="v">{_fmt_usd(guard.get('deepest_pool_reserve_usd'), 0)}</div></div>
+</div>
+<ul class="narrative">{reasons_html}</ul>
+<form class="search-form" method="GET" action="/report">
+<input type="hidden" name="q" value="{esc(report.get('query'))}">
+<input type="hidden" name="days" value="{esc(days)}">
+<label>Quoted price $ <input name="quoted_price" type="number" step="any" min="0" value="{esc(guard.get('quoted_usd') or '')}" required></label>
+<label>Trade size $ <input name="trade_usd" type="number" step="any" min="0" value="{esc(guard.get('trade_size_usd') or 1000)}" required></label>
+<button type="submit">Run price guard</button></form>
+{presets_html}</section>"""
+
+    blink_html = ""
+    public_base = report.get("public_base")
+    if public_base:
+        action_url = f"{str(public_base).rstrip('/')}/api/actions/price-check?q={urllib.parse.quote(str(report.get('query') or ''))}"
+        dial_url = "https://dial.to/?action=" + urllib.parse.quote(action_url, safe="")
+        blink_html = f"""<section class="card"><h2>Solana Blink</h2>
+<p class="muted">Open this exact check as a Blink in any compatible wallet:</p>
+<p><a href="{esc(dial_url)}" target="_blank" rel="noopener"><b>Open in dial.to</b></a> · <code>{esc(action_url)}</code></p></section>"""
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -415,11 +586,11 @@ def render_dashboard(report):
 <div class="muted">Solana token due-diligence · <a href="/report?q=jupiter-exchange-solana&amp;days=7">JUP</a> · <a href="/report?q=solana&amp;days=7">SOL</a> · <a href="/report?q=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN&amp;days=7">JUP by mint</a></div>
 </div></div>
 <div class="price-big">{_fmt_usd(snap.get('price_usd'))} <span class="pill {move_class}">{move_text} 24h</span></div>
+{links_html}{trending_html}
 <div class="meta-row">
-<div><div class="lbl">Market cap</div><div class="val">{_fmt_usd(snap.get('market_cap_usd'), 0)}</div></div>
 <div><div class="lbl">Rank</div><div class="val">#{esc(snap.get('rank') or 'n/a')}</div></div>
-<div><div class="lbl">Query</div><div class="val">{esc(report.get('query'))}</div></div>
-<div><div class="lbl">Window</div><div class="val">last {esc(days)} day(s)</div></div>
+<div><div class="lbl">FDV</div><div class="val">{_fmt_usd(snap.get('fdv_usd'), 0)}</div></div>
+<div><div class="lbl">Circulating supply</div><div class="val">{_fmt_usd(snap.get('circulating_supply'), 0)}</div></div>
 </div>
 </div>
 <div>{svg_risk_gauge(score, band)}{_pill(band + ' risk', band_class)}</div>
@@ -432,19 +603,21 @@ def render_dashboard(report):
 <div class="kpi"><div class="lbl">Top pool reserves</div><div class="v">{_fmt_usd(report.get('total_pool_reserve_usd'), 0)}</div><div class="sub">top DEX pools tracked</div></div>
 </section>
 
+<section class="card"><h2>Risk flags</h2>{flags_html}
+<p class="muted">Heuristic: high=25, medium=10, low=3, info=0 (cap 100). Every point is explained by a flag above.</p></section>
+
 <section class="card"><h2>Price — last {esc(days)} day(s)</h2>{svg_price_chart(chart.get('series'))}</section>
 
 <section class="card"><h2>What's happening</h2><ul class="narrative">{narrative_html or "<li class='muted'>No narrative available.</li>"}</ul></section>
-
-<section class="card"><h2>Risk flags</h2>{flags_html}
-<p class="muted">Heuristic: high=25, medium=10, low=3, info=0 (cap 100). Every point is explained by a flag above.</p></section>
 
 <div class="two">
 <section class="card"><h2>Solana mint checks</h2>{mint_html}</section>
 <section class="card"><h2>Top DEX pools &amp; liquidity</h2>{pools_html}</section>
 </div>
 
+{guard_html}
 {deep_html}
+{blink_html}
 {comps_html}
 
 <section class="card"><h2>Sources &amp; notes</h2><ul>{sources_html}</ul>
@@ -454,4 +627,42 @@ Solana checks via public JSON-RPC. Research tool only — not financial advice.<
 </main>
 {CHECKING_HTML}
 {CHECKING_SCRIPT}
+</body></html>"""
+
+
+def render_wallet_dashboard(wallet_report):
+    """Wallet holdings page: every holding, scored ones first-class."""
+    holdings = wallet_report.get("holdings") or []
+    rows = ""
+    for h in holdings:
+        ident = f"{esc(h.get('symbol') or '')} {esc(h.get('name') or '')}".strip() or esc(h.get("mint"))
+        if h.get("error"):
+            verdict = f"<span class='pill high'>error</span> <span class='muted'>{esc(h.get('error'))}</span>"
+        elif h.get("evaluated"):
+            b_class = {"Low": "low", "Medium": "med", "High": "high"}.get(h.get("band") or "", "med")
+            verdict = f"{_pill(str(h.get('score')) + '/100 ' + str(h.get('band')), b_class)}"
+        else:
+            verdict = "<span class='muted'>not evaluated (cap)</span>"
+        rows += (
+            f"<tr><td>{ident}<br><code>{esc(h.get('mint'))}</code></td>"
+            f"<td class='num'>{esc(h.get('ui_amount'))}</td>"
+            f"<td class='num'>{_fmt_usd(h.get('price_usd'))}</td>"
+            f"<td>{verdict}</td>"
+            f"<td><a href='/report?q={urllib.parse.quote(str(h.get('mint')))}'>Check</a></td></tr>"
+        )
+    if not rows:
+        rows = "<tr><td colspan='5' class='muted'>No token holdings found for this wallet.</td></tr>"
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wallet check — {esc(wallet_report.get('address'))}</title>
+<style>{CSS}</style></head><body><main>
+<header class="topbar"><div class="brand"><span class="mark">✓</span><span>TOKEN <span class="grad">DUE-DILIGENCE</span></span></div>
+<a href="/">← Token check</a></header>
+<section class="card"><h2>Wallet holdings risk check</h2>
+<p class="muted">Wallet <code>{esc(wallet_report.get('address'))}</code> · {esc(wallet_report.get('evaluated_count'))} of {len(holdings)} holdings fully evaluated (largest first) · read-only, nothing signed</p>
+<div class="scroll-x"><table><thead><tr><th>Token</th><th>UI amount</th><th>Price</th><th>Risk</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>
+<p class="muted">Market data via <a href="https://www.coingecko.com/en/api">CoinGecko API</a> · Solana checks via public JSON-RPC · Research tool only — not financial advice.</p></section>
+</main>
+{CHECKING_HTML}
 </body></html>"""

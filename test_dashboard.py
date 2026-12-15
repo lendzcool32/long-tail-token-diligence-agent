@@ -2,7 +2,7 @@
 
 import unittest
 
-from dashboard import render_dashboard, svg_price_chart
+from dashboard import render_dashboard, render_wallet_dashboard, sample_report, svg_price_chart
 
 
 def fixture_report(**over):
@@ -65,6 +65,36 @@ class TestDashboard(unittest.TestCase):
         self.assertIn("Holder concentration", out)
         self.assertIn("Creator fingerprint", out)
         self.assertIn("Metaplex metadata", out)
+
+    def test_sample_report_renders_labelled(self):
+        out = render_dashboard(sample_report())
+        self.assertIn("SAMPLE", out)
+        self.assertIn("Jupiter (SAMPLE)", out)
+
+    def test_price_guard_card(self):
+        rep = fixture_report()
+        rep["price_guard"] = {"verdict": "BLOCK", "deviation_pct": 20.0, "estimated_impact_pct": 16.7,
+                              "max_safe_trade_usd": 1500.0, "deepest_pool_reserve_usd": 50000.0,
+                              "quoted_usd": 0.24, "trade_size_usd": 10000, "reasons": ["quote deviates 20%"]}
+        out = render_dashboard(rep)
+        self.assertIn("Swap price-guard", out)
+        self.assertIn("BLOCK", out)
+        self.assertIn("quoted_price", out)
+
+    def test_wallet_dashboard(self):
+        out = render_wallet_dashboard({
+            "address": "Wallet111",
+            "evaluated_count": 1,
+            "holdings": [{"mint": "Mint111", "ui_amount": 10.0, "symbol": "JUP", "name": "Jupiter",
+                          "price_usd": 0.2, "evaluated": True, "score": 13, "band": "Low", "error": None}],
+        })
+        self.assertIn("Wallet holdings risk check", out)
+        self.assertIn("/report?q=Mint111", out)
+
+    def test_checking_overlay_present(self):
+        out = render_dashboard(fixture_report())
+        self.assertIn('id="checking"', out)
+        self.assertIn("Checking token", out)
 
     def test_svg_chart_needs_two_points(self):
         self.assertIn("No chart series", svg_price_chart([[1, 1.0]]))
