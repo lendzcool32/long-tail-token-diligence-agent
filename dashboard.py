@@ -73,12 +73,12 @@ def svg_price_chart(series, width=880, height=260):
     return (
         f"<svg viewBox='0 0 {width} {height}' role='img' aria-label='price chart' class='chart'>"
         "<defs><linearGradient id='priceFill' x1='0' y1='0' x2='0' y2='1'>"
-        "<stop offset='0%' stop-color='#e07856' stop-opacity='0.38'/>"
-        "<stop offset='100%' stop-color='#e07856' stop-opacity='0.02'/></linearGradient></defs>"
+        "<stop offset='0%' stop-color='#e11d48' stop-opacity='0.38'/>"
+        "<stop offset='100%' stop-color='#e11d48' stop-opacity='0.02'/></linearGradient></defs>"
         f"{grid}"
         f"<polygon fill='url(#priceFill)' points='{area}'/>"
-        f"<polyline fill='none' stroke='#e07856' stroke-width='2.5' stroke-linejoin='round' stroke-linecap='round' points='{polyline}'/>"
-        f"<circle cx='{coords[-1][0]:.1f}' cy='{coords[-1][1]:.1f}' r='4.5' fill='#e07856'/>"
+        f"<polyline fill='none' stroke='#e11d48' stroke-width='2.5' stroke-linejoin='round' stroke-linecap='round' points='{polyline}'/>"
+        f"<circle cx='{coords[-1][0]:.1f}' cy='{coords[-1][1]:.1f}' r='4.5' fill='#e11d48'/>"
         f"<text x='{left}' y='12' fill='#94a3b8' font-size='11'>high {_fmt_usd(hi)}</text>"
         f"<text x='{left}' y='{height - 8}' fill='#94a3b8' font-size='11'>low {_fmt_usd(lo)}</text>"
         f"<text x='{right}' y='12' fill='#94a3b8' font-size='11' text-anchor='end'>"
@@ -133,22 +133,28 @@ def _pill(text, css_class):
 
 
 CSS = """
-*{box-sizing:border-box} ::selection{background:#e07856;color:#fff}
-body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#e6e9f0;
-background:radial-gradient(900px 500px at 15% -5%,rgba(224,120,86,.16),transparent 60%),
-radial-gradient(800px 500px at 90% 0%,rgba(56,189,248,.10),transparent 55%),#07090f}
+*{box-sizing:border-box} ::selection{background:#e11d48;color:#fff}
+html{scroll-behavior:smooth}
+body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#f3ecec;
+background:radial-gradient(900px 520px at 12% -5%,rgba(225,29,72,.22),transparent 60%),
+radial-gradient(820px 520px at 92% 0%,rgba(153,27,27,.16),transparent 55%),
+radial-gradient(700px 600px at 50% 115%,rgba(225,29,72,.10),transparent 60%),#050304}
 main{max-width:1120px;margin:0 auto;padding:20px 22px 40px}
 .topbar{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;padding:6px 0 16px}
 .brand{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:.14em;font-size:13px}
-.brand .mark{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#e07856,#e8a33d);display:grid;place-items:center;color:#14100c;font-weight:900}
-.brand .grad{background:linear-gradient(90deg,#e07856,#e8a33d);-webkit-background-clip:text;background-clip:text;color:transparent}
+.brand .mark{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#e11d48,#fb7185);display:grid;place-items:center;color:#14100c;font-weight:900}
+.brand .grad{background:linear-gradient(90deg,#e11d48,#fb7185);-webkit-background-clip:text;background-clip:text;color:transparent}
 .search-form{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 input,select{padding:9px 12px;border-radius:999px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.05);color:#e6e9f0;outline:none}
-input:focus,select:focus{border-color:#e07856}
-button{padding:9px 16px;border-radius:999px;border:0;background:linear-gradient(135deg,#e07856,#e8a33d);color:#171310;font-weight:800;cursor:pointer}
+input:focus,select:focus{border-color:#e11d48}
+button{padding:9px 16px;border-radius:999px;border:0;background:linear-gradient(135deg,#e11d48,#fb7185);color:#171310;font-weight:800;cursor:pointer}
 button:hover{filter:brightness(1.08)}
-.card{background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.08);border-radius:18px;padding:18px;margin:14px 0;
-backdrop-filter:blur(8px);box-shadow:0 12px 32px rgba(0,0,0,.28)}
+.card{background:linear-gradient(145deg,rgba(255,255,255,.075),rgba(255,255,255,.018) 55%,rgba(225,29,72,.05));
+border:1px solid rgba(255,255,255,.10);border-radius:18px;padding:18px;margin:14px 0;position:relative;
+backdrop-filter:blur(10px);box-shadow:inset 0 1px 0 rgba(255,255,255,.10),inset 0 -1px 0 rgba(0,0,0,.4),0 14px 36px rgba(0,0,0,.5);
+animation:fadeUp .65s cubic-bezier(.16,1,.3,1) both}
+.card::before{content:"";position:absolute;inset:0;border-radius:18px;pointer-events:none;
+background:linear-gradient(180deg,rgba(255,255,255,.09),transparent 38%)}
 .card:hover{border-color:rgba(255,255,255,.14)}
 h1{font-size:32px;margin:0;line-height:1.1} h2{font-size:16px;margin:0 0 12px;letter-spacing:.02em;text-transform:uppercase;color:#f1f5f9}
 .muted{color:#8b95a7;font-size:13px} .num{text-align:right;font-variant-numeric:tabular-nums}
@@ -156,7 +162,7 @@ h1{font-size:32px;margin:0;line-height:1.1} h2{font-size:16px;margin:0 0 12px;le
 .hero-head{display:flex;gap:16px;align-items:center}
 .token-logo,.avatar{width:64px;height:64px;border-radius:50%;flex:0 0 auto}
 .token-logo{border:2px solid rgba(255,255,255,.15);background:#0f172a}
-.avatar{display:grid;place-items:center;background:linear-gradient(135deg,#e07856,#e8a33d);color:#171310;font-size:28px;font-weight:900}
+.avatar{display:grid;place-items:center;background:linear-gradient(135deg,#e11d48,#fb7185);color:#171310;font-size:28px;font-weight:900}
 .price-big{font-size:38px;font-weight:850;margin:8px 0 2px}
 .pill{display:inline-block;padding:3px 11px;border-radius:999px;font-size:12px;font-weight:750}
 .pill.low{background:rgba(74,222,128,.14);color:#4ade80}.pill.med{background:rgba(251,191,36,.14);color:#fbbf24}.pill.high{background:rgba(248,113,113,.14);color:#f87171}
@@ -173,7 +179,7 @@ h1{font-size:32px;margin:0;line-height:1.1} h2{font-size:16px;margin:0 0 12px;le
 .chart{width:100%;height:auto;display:block}
 ul{margin:6px 0;padding-left:2px;list-style:none}
 .narrative li{padding:7px 0 7px 20px;position:relative;line-height:1.5}
-.narrative li::before{content:"";position:absolute;left:2px;top:15px;width:8px;height:8px;border-radius:3px;background:linear-gradient(135deg,#e07856,#e8a33d)}
+.narrative li::before{content:"";position:absolute;left:2px;top:15px;width:8px;height:8px;border-radius:3px;background:linear-gradient(135deg,#e11d48,#fb7185)}
 .flag{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;margin:8px 0;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)}
 .flag.high{border-left:4px solid #f87171}.flag.medium{border-left:4px solid #fbbf24}.flag.low{border-left:4px solid #38bdf8}.flag.info{border-left:4px solid #475569}
 .sev{font-size:10px;font-weight:850;letter-spacing:.1em;text-transform:uppercase;padding:3px 8px;border-radius:999px;flex:0 0 auto;margin-top:1px}
@@ -187,6 +193,65 @@ tbody tr:hover{background:rgba(255,255,255,.03)}
 code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;color:#fbbf24;word-break:break-all}
 a{color:#7dd3fc} .deep h3{font-size:13px;margin:14px 0 6px;color:#f1f5f9;text-transform:uppercase;letter-spacing:.06em}
 .scroll-x{overflow-x:auto}
+.kpi{background:linear-gradient(145deg,rgba(255,255,255,.07),rgba(255,255,255,.015) 60%);border:1px solid rgba(255,255,255,.10);
+box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 10px 26px rgba(0,0,0,.45);animation:fadeUp .6s cubic-bezier(.16,1,.3,1) both}
+.grid .kpi:nth-child(2){animation-delay:.07s}.grid .kpi:nth-child(3){animation-delay:.14s}.grid .kpi:nth-child(4){animation-delay:.21s}
+main>section.card:nth-of-type(3){animation-delay:.08s}main>section.card:nth-of-type(4){animation-delay:.16s}
+main>section.card:nth-of-type(5){animation-delay:.24s}main>section.card:nth-of-type(6){animation-delay:.32s}
+main>section.card:nth-of-type(7){animation-delay:.4s}main>section.card:nth-of-type(8){animation-delay:.48s}
+@keyframes fadeUp{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes shimmer{to{background-position:-200% 0}}
+@keyframes pulseSoft{0%,100%{opacity:1}50%{opacity:.55}}
+.chart{animation:fadeUp .8s .25s cubic-bezier(.16,1,.3,1) both}
+.gauge{animation:fadeUp .7s .15s cubic-bezier(.16,1,.3,1) both}
+button{box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 6px 20px rgba(225,29,72,.40);transition:filter .15s,transform .15s}
+button:hover{transform:translateY(-1px)} button:disabled{opacity:.65;transform:none}
+.checking{position:fixed;inset:0;z-index:60;display:grid;place-items:center;background:rgba(4,2,3,.74);backdrop-filter:blur(7px)}
+.checking[hidden]{display:none!important}
+.checking-card{text-align:center;padding:28px 34px;border-radius:20px;border:1px solid rgba(255,255,255,.12);
+background:linear-gradient(145deg,rgba(255,255,255,.09),rgba(255,255,255,.02));box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 24px 60px rgba(0,0,0,.6);
+animation:fadeUp .35s cubic-bezier(.16,1,.3,1) both;max-width:88vw}
+.spinner{width:56px;height:56px;margin:0 auto 16px;border-radius:50%;border:3px solid rgba(255,255,255,.12);
+border-top-color:#e11d48;border-right-color:#fb7185;animation:spin .75s linear infinite}
+.checking-title{font-size:19px;font-weight:800;animation:pulseSoft 1.6s ease-in-out infinite}
+.checking-sub{color:#a8a0a0;font-size:13px;margin-top:5px}
+.skeleton{margin-top:18px}
+.skeleton span{display:block;height:10px;border-radius:6px;margin:9px auto;
+background:linear-gradient(90deg,rgba(255,255,255,.05),rgba(225,29,72,.22),rgba(255,255,255,.05));background-size:200% 100%;animation:shimmer 1.15s linear infinite}
+.skeleton span:nth-child(1){width:210px}.skeleton span:nth-child(2){width:160px}.skeleton span:nth-child(3){width:110px}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+"""
+
+
+CHECKING_HTML = """
+<div id="checking" class="checking" hidden>
+  <div class="checking-card">
+    <div class="spinner"></div>
+    <div class="checking-title">Checking token…</div>
+    <div class="checking-sub">CoinGecko market data · Solana mint checks · DEX pools</div>
+    <div class="skeleton"><span></span><span></span><span></span></div>
+  </div>
+</div>
+"""
+
+CHECKING_SCRIPT = """
+<script>
+document.querySelectorAll('form.search-form').forEach(function (f) {
+  f.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var overlay = document.getElementById('checking');
+    if (overlay) { overlay.hidden = false; }
+    var btn = f.querySelector('button[type="submit"], button');
+    if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+    var url = f.action + '?' + new URLSearchParams(new FormData(f)).toString();
+    fetch(url).then(function (r) { return r.text(); }).then(function (t) {
+      document.open(); document.write(t); document.close();
+      window.scrollTo(0, 0);
+    }).catch(function () { f.submit(); });
+  });
+});
+</script>
 """
 
 
@@ -386,4 +451,7 @@ def render_dashboard(report):
 {("<ul>" + notes_html + "</ul>") if notes_html else ""}
 <p>Market data via <a href="https://www.coingecko.com/en/api">CoinGecko API</a>.
 Solana checks via public JSON-RPC. Research tool only — not financial advice.</p></section>
-</main></body></html>"""
+</main>
+{CHECKING_HTML}
+{CHECKING_SCRIPT}
+</body></html>"""

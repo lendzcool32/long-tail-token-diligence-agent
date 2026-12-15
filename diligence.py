@@ -56,7 +56,9 @@ def http_json(url, *, method="GET", body=None, headers=None, timeout=20, retries
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
                 if retry_after:
                     try:
-                        wait = min(float(retry_after), 30.0)
+                        # Cap aggressively: a 30s+ Retry-After makes the demo
+                        # feel frozen; degrading one section beats stalling.
+                        wait = min(float(retry_after), 5.0)
                     except ValueError:
                         pass
                 time.sleep(wait)
