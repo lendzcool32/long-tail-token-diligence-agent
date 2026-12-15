@@ -1,0 +1,13 @@
+.env
+.cache
+.git
+__pycache__
+*.pyc
+*.blend1
+screenshots
+example-*.html
+example-*.md
+example-*.json
+assets/demo-intro.mp4
+assets/demo-intro-preview.png
+assets/demo-intro.blend

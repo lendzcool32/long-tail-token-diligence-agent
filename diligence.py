@@ -1731,6 +1731,8 @@ def _write_env_keys(path, updates):
         value = (value or "").strip()
         if not value:
             continue
+        if not re.fullmatch(r"[A-Za-z0-9_.\-]+", value):
+            continue  # reject newline/whitespace injection into .env
         applied[key] = value
         prefix = f"{key}="
         replaced = False
@@ -1742,8 +1744,10 @@ def _write_env_keys(path, updates):
         if not replaced:
             lines.append(f"{prefix}{value}")
     if applied:
-        with open(path, "w", encoding="utf-8") as fh:
+        tmp_path = f"{path}.{os.getpid()}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
+        os.replace(tmp_path, path)  # atomic: never a half-written .env
     return applied
 
 
@@ -1785,11 +1789,20 @@ def ai_investigate(report, question, env=None):
                  "freeze_authority": (report.get("mint") or {}).get("freeze_authority"),
                  "extensions": [e.get("name") for e in ((report.get("mint") or {}).get("extensions") or [])]},
     }
+    _ai_start = time.time()
+
+    def _ai_timeout():
+        remaining = 12 - (time.time() - _ai_start)
+        return max(2, min(8, int(remaining))) if remaining > 2 else None
+
     system = ("You are a grounded token-safety investigator. Answer ONLY from the report JSON "
               "provided. Cite exact numbers from it. If data is missing, say unavailable. "
               "Never invent figures, holders, or history. Keep it under 180 words. Not financial advice.")
     user_msg = f"Report:\n{json.dumps(ctx, default=str)[:6000]}\n\nQuestion: {question}"
     if anthropic_key:
+        _to = _ai_timeout()
+        if _to is None:
+            return None
         try:
             resp = http_json(
                 "https://api.anthropic.com/v1/messages", method="POST",
@@ -1797,7 +1810,7 @@ def ai_investigate(report, question, env=None):
                 body={"model": env.get("ANTHROPIC_MODEL") or "claude-sonnet-4-5",
                       "max_tokens": 600, "system": system,
                       "messages": [{"role": "user", "content": user_msg}]},
-                timeout=30, retries=0)
+                timeout=_to, retries=0)
             texts = [c.get("text", "") for c in (resp.get("content") or [])
                      if isinstance(c, dict) and c.get("type") == "text"]
             joined = "".join(texts).strip()
@@ -1813,13 +1826,16 @@ def ai_investigate(report, question, env=None):
     ):
         if not key:
             continue
+        _to = _ai_timeout()
+        if _to is None:
+            break
         try:
             resp = http_json(
                 url, method="POST", headers={"Authorization": f"Bearer {key}"},
                 body={"model": model, "temperature": 0.2,
                       "messages": [{"role": "system", "content": system},
                                    {"role": "user", "content": user_msg}]},
-                timeout=30, retries=0)
+                timeout=_to, retries=0)
             choices = resp.get("choices") or []
             text = (((choices[0] or {}).get("message") or {}).get("content") or "").strip() if choices else ""
             if text:
