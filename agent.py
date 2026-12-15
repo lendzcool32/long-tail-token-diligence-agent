@@ -192,14 +192,24 @@ def main(argv=None):
             print(f"error: transaction not found: {args.tx}", file=sys.stderr)
             return 2
         _s = summarize_transaction(_tx)
-        print(f"Transaction {args.tx}")
-        print(f"Slot: {_s['slot']} · Block time: {_s['block_time']} · Fee payer: {_s['fee_payer']}")
-        print(f"Fee: {_s['fee_lamports']} lamports · Error: {_s['error'] or 'none'}")
-        print(f"Programs: {', '.join(_s['programs'])}")
-        for _t in _s["system_transfers"]:
-            print(f"Transfer: {_t['lamports']} lamports {_t['source']} -> {_t['destination']}")
-        for _c in _s["token_balance_changes"]:
-            print(f"Token change: {_c['account']} {_c['mint']}: {_c['pre_ui']} -> {_c['post_ui']} (Δ {_c['delta_ui']})")
+        _lines = [
+            f"Transaction {args.tx}",
+            f"Slot: {_s['slot']} · Block time: {_s['block_time']} · Fee payer: {_s['fee_payer']}",
+            f"Fee: {_s['fee_lamports']} lamports · Error: {_s['error'] or 'none'}",
+            f"Programs: {', '.join(_s['programs'])}",
+        ]
+        _lines += [f"Transfer: {_t['lamports']} lamports {_t['source']} -> {_t['destination']}"
+                   for _t in _s["system_transfers"]]
+        _lines += [f"Token change: {_c['account']} {_c['mint']}: {_c['pre_ui']} -> {_c['post_ui']} (Δ {_c['delta_ui']})"
+                   for _c in _s["token_balance_changes"]]
+        _text = "\n".join(_lines) + "\n"
+        print(_text)
+        if args.out:
+            with open(args.out, "w", encoding="utf-8") as fh:
+                fh.write(_text)
+        if args.json_out:
+            with open(args.json_out, "w", encoding="utf-8") as fh:
+                json.dump(_s, fh, indent=2, default=str)
         return 0
 
     if args.watch:

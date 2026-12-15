@@ -2093,7 +2093,9 @@ def summarize_transaction(payload):
             if prog and prog not in programs:
                 programs.append(prog)
             parsed = (ix or {}).get("parsed") or {}
-            if parsed.get("type") == "transfer":
+            # System-program transfers carry lamports; SPL token transfers use
+            # tokenAmount instead (already covered by balance-change deltas).
+            if (ix or {}).get("program") == "system" and parsed.get("type") == "transfer":
                 info = parsed.get("info") or {}
                 transfers.append({"source": info.get("source"),
                                   "destination": info.get("destination"),
@@ -2249,20 +2251,28 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
     _priority_mints = [SOL_MINT, USDC_MINT, USDT_MINT]
     _mints = ([h["mint"] for h in holdings if h.get("mint") in _priority_mints]
               + [h["mint"] for h in holdings if h.get("mint") and h.get("mint") not in _priority_mints])[:150]
-    for _i in range(0, len(_mints), 50):
+
+    def _fetch_price_batch(chunk):
         try:
             resp = cg_client._get(
                 "/simple/token_price/solana",
-                {"contract_addresses": ",".join(_mints[_i:_i + 50]), "vs_currencies": "usd"},
+                {"contract_addresses": ",".join(chunk), "vs_currencies": "usd"},
                 timeout=10, retries=1,
             )
         except ApiError:
-            continue  # keep partial prices from batches that succeeded
+            return {}  # keep partial prices from batches that succeeded
         if not isinstance(resp, dict):
-            continue
-        for _mint, _vals in resp.items():
-            if isinstance(_vals, dict):
-                prices[str(_mint).lower()] = _to_float(_vals.get("usd"))
+            return {}
+        return {str(m).lower(): _to_float(v.get("usd"))
+                for m, v in resp.items() if isinstance(v, dict)}
+
+    _chunks = [_mints[_i:_i + 50] for _i in range(0, len(_mints), 50)]
+    if _chunks:
+        from concurrent.futures import ThreadPoolExecutor as _TPE2
+
+        with _TPE2(max_workers=min(3, len(_chunks))) as _ex:
+            for _batch in _ex.map(_fetch_price_batch, _chunks):
+                prices.update(_batch)
     for h in holdings:
         h["price_usd"] = prices.get(str(h.get("mint") or "").lower())
         h["usd_value"] = round((h.get("ui_amount") or 0) * h["price_usd"], 2) if h.get("price_usd") else None
@@ -3153,11 +3163,20 @@ def render_markdown(report):
                 lines.append("- Metaplex metadata: no metadata PDA found for this mint")
         gt_info = report.get("gt_info") or {}
         if gt_info:
-            lines.append(
-                f"- GeckoTerminal intel (CoinGecko onchain info): gt_score={gt_info.get('gt_score')} "
-                f"honeypot={str(gt_info.get('is_honeypot')).lower()} developer_holding={gt_info.get('developer_holding_percentage')}% "
-                f"holders={gt_info.get('holders')}"
-            )
+            _gt_parts = []
+            if gt_info.get("gt_score") is not None:
+                _gt_parts.append(f"gt_score={gt_info.get('gt_score')}")
+            if gt_info.get("is_honeypot") is not None:
+                _gt_parts.append(f"honeypot={str(gt_info.get('is_honeypot')).lower()}")
+            if gt_info.get("developer_holding_percentage") is not None:
+                _gt_parts.append(f"developer_holding={gt_info.get('developer_holding_percentage')}%")
+            if gt_info.get("holders") is not None:
+                _gt_parts.append(f"holders={gt_info.get('holders')}")
+            if _gt_parts:
+                lines.append(
+                    f"- GeckoTerminal intel ({gt_info.get('source') or 'CoinGecko onchain info'}): "
+                    + " ".join(_gt_parts)
+                )
         exit_info = report.get("exit_slippage") or {}
         if exit_info.get("status") == "ok":
             lines.append(

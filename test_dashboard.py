@@ -104,6 +104,15 @@ class TestDashboard(unittest.TestCase):
         out = render_dashboard(rep)
         self.assertIn("unknown (not read)", out)
 
+    def test_sell_sim_unavailable_visible_and_gt_blanks_suppressed(self):
+        rep = fixture_report()
+        rep["sell_simulation"] = {"status": "unavailable", "note": "Jupiter unreachable (tunnel)"}
+        rep["gt_info"] = {"gt_score": None, "is_honeypot": None,
+                          "developer_holding_percentage": None, "holders": None, "source": "x"}
+        out = render_dashboard(rep)
+        self.assertIn("Sell simulation — unavailable", out)
+        self.assertNotIn("GeckoTerminal intel</h3>", out)
+
     def test_svg_chart_needs_two_points(self):
         self.assertIn("No chart series", svg_price_chart([[1, 1.0]]))
         self.assertIn("<polyline", svg_price_chart([[1, 1.0], [2, 2.0], [3, 1.5]]))

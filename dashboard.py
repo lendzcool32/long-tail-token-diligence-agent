@@ -641,11 +641,21 @@ def render_dashboard(report):
             deep_parts.append("<details><summary><b>Metaplex metadata — none found</b></summary><p class='muted'>no metadata PDA found for this mint</p></details>")
     gt_info = report.get("gt_info") or {}
     if gt_info:
-        deep_parts.append(
-            f"<h3>GeckoTerminal intel</h3><p>GT score <b>{esc(gt_info.get('gt_score'))}</b> · "
-            f"honeypot: <b>{esc(str(gt_info.get('is_honeypot')).lower())}</b> · developer holding "
-            f"<b>{esc(gt_info.get('developer_holding_percentage'))}%</b> · holders <b>{esc(gt_info.get('holders'))}</b></p>"
-        )
+        _gt_bits = []
+        if gt_info.get("gt_score") is not None:
+            _gt_bits.append(f"GT score <b>{esc(gt_info.get('gt_score'))}</b>")
+        if gt_info.get("is_honeypot") is not None:
+            _gt_bits.append(f"honeypot: <b>{esc(str(gt_info.get('is_honeypot')).lower())}</b>")
+        if gt_info.get("developer_holding_percentage") is not None:
+            _gt_bits.append(f"developer holding <b>{esc(gt_info.get('developer_holding_percentage'))}%</b>")
+        if gt_info.get("holders") is not None:
+            _gt_bits.append(f"holders <b>{esc(gt_info.get('holders'))}</b>")
+        if _gt_bits:
+            deep_parts.append(
+                f"<h3>GeckoTerminal intel</h3><p>{' · '.join(_gt_bits)}"
+                + (f" <span class='muted'>via {esc(gt_info.get('source'))}</span>" if gt_info.get("source") else "")
+                + "</p>"
+            )
     exit_info = report.get("exit_slippage") or {}
     if exit_info.get("status") == "ok":
         deep_parts.append(
@@ -724,15 +734,17 @@ def render_dashboard(report):
 
     _live_failed = any(str(n).startswith("Live lookup failed") for n in (report.get("notes") or []))
     _is_sample = "SAMPLE" in str(name) or _live_failed
+    _demo_ignored = any(str(n).startswith("SAMPLE demo ignores") for n in (report.get("notes") or []))
     if _live_failed:
         sample_banner = (
             "<div class='sample-banner'>⚠ Showing a labelled SAMPLE fixture — live data was unavailable "
             "(rate limit). Numbers below are demo data, not a live quote.</div>"
         )
     elif _is_sample:
+        _suffix = " Requested token ignored in demo mode (Jupiter fixture)." if _demo_ignored else ""
         sample_banner = (
             "<div class='sample-banner'>Showing SAMPLE fixture (offline demo) — "
-            "numbers below are demo data, not a live quote.</div>"
+            f"numbers below are demo data, not a live quote.{_suffix}</div>"
         )
     else:
         sample_banner = ""
