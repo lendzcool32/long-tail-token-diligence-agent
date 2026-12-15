@@ -129,10 +129,12 @@ def _is_number(v):
 
 
 def _clamp_days(v):
-    try:
-        return min(90, max(1, int(v)))
-    except (TypeError, ValueError):
+    """Strict days: None->7 default; invalid types -> None (caller errors -32602)."""
+    if v is None:
         return 7
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return min(90, max(1, int(v)))
 
 
 def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
@@ -187,11 +189,18 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
         if method == "tools/call":
             name = params.get("name")
             args = params.get("arguments") or {}
+            if not isinstance(args, dict):
+                return fail(-32602, "arguments must be an object")
             if name == "analyze_token":
-                query = str(args.get("query") or "").strip()
+                _q_raw = args.get("query")
+                if not isinstance(_q_raw, str) or not _q_raw.strip():
+                    return fail(-32602, "query must be a non-empty string")
+                query = _q_raw.strip()
                 if not query:
                     return respond(_tool_result("analyze_token requires 'query'", is_error=True))
                 days = _clamp_days(args.get("days"))
+                if days is None:
+                    return fail(-32602, "days must be an integer 1..90")
                 if build_fn is not None:
                     report = build_fn(query, days)
                 else:
@@ -207,6 +216,8 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
                 if len(queries) < 2:
                     return respond(_tool_result("compare_tokens requires at least 2 queries", is_error=True))
                 days = _clamp_days(args.get("days"))
+                if days is None:
+                    return fail(-32602, "days must be an integer 1..90")
                 if compare_fn is not None:
                     reports = compare_fn(queries, days)
                 else:
@@ -216,7 +227,10 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
                              for r in reports]
                 return respond(_tool_result(render_compare_markdown(reports), {"tokens": summaries}))
             if name == "check_swap_price_guard":
-                query = str(args.get("query") or "").strip()
+                _q_raw = args.get("query")
+                if not isinstance(_q_raw, str) or not _q_raw.strip():
+                    return fail(-32602, "query must be a non-empty string")
+                query = _q_raw.strip()
                 quoted = args.get("quoted_price_usd")
                 trade = args.get("trade_size_usd", 1000)
                 if not _is_number(quoted) or not _is_number(trade):
@@ -241,7 +255,10 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
                 ] + [f"- {r}" for r in guard["reasons"]]
                 return respond(_tool_result("\n".join(lines), guard))
             if name == "wallet_check":
-                address = str(args.get("address") or "").strip()
+                _addr_raw = args.get("address")
+                if not isinstance(_addr_raw, str) or not _addr_raw.strip():
+                    return fail(-32602, "address must be a non-empty string")
+                address = _addr_raw.strip()
                 if not looks_like_mint(address):
                     return respond(_tool_result("wallet_check requires a base58 wallet address", is_error=True))
                 try:

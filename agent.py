@@ -114,6 +114,8 @@ def main(argv=None):
                         help="Also run the swap price-guard vs this quoted USD price")
     parser.add_argument("--trade-usd", type=float, default=1000.0,
                         help="Trade size USD for --price-guard (default 1000)")
+    parser.add_argument("--side", choices=["buy", "sell"], default="buy",
+                        help="Trade side for --price-guard (default buy)")
     parser.add_argument("--compare", action="store_true",
                         help="Compare all queries side-by-side (needs >= 2 queries)")
     parser.add_argument("--days", type=int, default=7, help="Market-chart window in days (default 7)")
@@ -196,7 +198,7 @@ def main(argv=None):
         return 2
 
     if args.price_guard is not None and isinstance(payload, dict):
-        payload["price_guard"] = evaluate_price_guard(payload, args.price_guard, args.trade_usd)
+        payload["price_guard"] = evaluate_price_guard(payload, args.price_guard, args.trade_usd, side=args.side)
         _g = payload["price_guard"]
         def _gv(v):
             return "n/a" if v is None else str(v)

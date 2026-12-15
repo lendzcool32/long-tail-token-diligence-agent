@@ -157,7 +157,11 @@ class CoingeckoClient:
                     return cached_data
             except (OSError, ValueError):
                 pass
-        data = http_json(url, headers=self._headers(), timeout=timeout, retries=retries)
+        try:
+            data = http_json(url, headers=self._headers(), timeout=timeout, retries=retries)
+        except ApiError:
+            self._log_provenance("coingecko", path, False)
+            raise
         self._log_provenance("coingecko", path, False)
         if self.cache_dir and self.cache_ttl > 0:
             try:
@@ -281,12 +285,19 @@ class SolanaClient:
         self.provenance = []
 
     def rpc(self, method, params):
-        result = http_json(
-            self.rpc_url,
-            method="POST",
-            body={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
-            timeout=10, retries=1,
-        )
+        try:
+            result = http_json(
+                self.rpc_url,
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+                timeout=10, retries=1,
+            )
+        except ApiError:
+            self.provenance.append({
+                "source": "solana-rpc", "endpoint": method, "cached": False,
+                "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            })
+            raise
         self.provenance.append({
             "source": "solana-rpc", "endpoint": method, "cached": False,
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -445,7 +456,7 @@ class SolanaClient:
         except (ApiError, AttributeError, TypeError):
             pass
         holdings.sort(key=lambda h: h["ui_amount"] or 0, reverse=True)
-        return holdings[:200]  # cap dust-attacked wallets; largest first
+        return holdings  # uncapped here; USD ranking + display caps happen in build_wallet_report/UI
 
     def classify_holder_addresses(self, accounts, supply_ui=None):
         """Classify CoinGecko top_holders entries (addresses are wallets).
@@ -588,7 +599,7 @@ _B58_INDEX = {c: i for i, c in enumerate(_B58_ALPHABET)}
 METADATA_PROGRAM_ID = "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s"
 TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
-SYSTEM_PROGRAM_ID = "11111111111111111111111111111111111111"
+SYSTEM_PROGRAM_ID = "11111111111111111111111111111111"  # 32 ones = 32 zero bytes
 STAKE_PROGRAM_ID = "Stake11111111111111111111111111111111111111"
 SOL_MINT = "So11111111111111111111111111111111111111112"
 USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
@@ -733,13 +744,23 @@ class GeckoTerminalClient:
 
     BASE = "https://api.geckoterminal.com/api/v2"
 
+    def __init__(self):
+        self.provenance = []
+
     def top_pools(self, mint_address, limit=10):
         url = (
             f"{self.BASE}/networks/solana/tokens/"
             f"{urllib.parse.quote(mint_address, safe='')}/pools"
             f"?page=1&limit={int(limit)}"
         )
-        data = http_json(url, timeout=8, retries=0)
+        try:
+            data = http_json(url, timeout=8, retries=0)
+        except ApiError:
+            self.provenance.append({"source": "geckoterminal", "endpoint": "/tokens/{mint}/pools",
+                                    "cached": False, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+            raise
+        self.provenance.append({"source": "geckoterminal", "endpoint": "/tokens/{mint}/pools",
+                                "cached": False, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
         return parse_pools(data, mint_address)
 
 
@@ -1339,10 +1360,10 @@ def risk_flags(snapshot, mint_info, stats, pools=None, total_pool_reserve_usd=No
                 add("medium", f"Wallet-classified share of top-10 accounts: {wallet_top10:.1f}%", detail)
             elif wallet_top10 >= 25:
                 add("low", f"Wallet-classified share of top-10 accounts: {wallet_top10:.1f}%", detail)
-        if top10 is not None and top10 >= 65 and (wallet_top10 is None or wallet_top10 < 50):
+        if top10 is not None and top10 >= 65 and wallet_top10 is None:
             add("medium", f"Top 10 token accounts hold {top10:.1f}% of supply (raw)",
                 "Includes pool vaults/CEX/vesting wallets, so this is an upper bound — still, exit liquidity is concentrated.")
-        elif top10 is not None and top10 >= 40 and (wallet_top10 is None or wallet_top10 < 50):
+        elif top10 is not None and top10 >= 40 and wallet_top10 is None:
             add("low", f"Top 10 token accounts hold {top10:.1f}% of supply",
                 "Includes pool vaults/CEX wallets; verify who the largest accounts belong to.")
 
@@ -1435,6 +1456,9 @@ class JupiterClient:
 
     BASE = "https://quote-api.jup.ag/v6"
 
+    def __init__(self):
+        self.provenance = []
+
     def quote(self, input_mint, output_mint, amount_raw):
         params = {
             "inputMint": input_mint,
@@ -1443,7 +1467,15 @@ class JupiterClient:
             "slippageBps": 100,
         }
         url = f"{self.BASE}/quote?{urllib.parse.urlencode(params)}"
-        return parse_jupiter_quote(http_json(url, timeout=8, retries=0))
+        try:
+            payload = http_json(url, timeout=4, retries=0)
+        except ApiError:
+            self.provenance.append({"source": "jupiter", "endpoint": "/quote", "cached": False,
+                                    "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+            raise
+        self.provenance.append({"source": "jupiter", "endpoint": "/quote", "cached": False,
+                                "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        return parse_jupiter_quote(payload)
 
 
 def parse_jupiter_quote(payload):
@@ -1554,23 +1586,28 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
     # Rank by estimated USD value (batched CG simple prices): ranking by raw
     # uiAmount across tokens is meaningless (dust tokens dwarf SOL value).
     prices = {}
-    try:
-        _mints = [h["mint"] for h in holdings if h.get("mint")][:200]
-        for _i in range(0, len(_mints), 50):
+    _mints = [h["mint"] for h in holdings if h.get("mint")][:500]
+    for _i in range(0, len(_mints), 50):
+        try:
             resp = cg_client._get(
                 "/simple/token_price/solana",
                 {"contract_addresses": ",".join(_mints[_i:_i + 50]), "vs_currencies": "usd"},
                 timeout=10, retries=1,
             )
-            for _mint, _vals in (resp or {}).items():
-                if isinstance(_vals, dict):
-                    prices[_mint] = _to_float(_vals.get("usd"))
-    except ApiError:
-        prices = {}
-    ranking = "usd_value (CoinGecko simple/token_price)" if prices else "ui_amount (prices unavailable)"
+        except ApiError:
+            continue  # keep partial prices from batches that succeeded
+        if not isinstance(resp, dict):
+            continue
+        for _mint, _vals in resp.items():
+            if isinstance(_vals, dict):
+                prices[str(_mint).lower()] = _to_float(_vals.get("usd"))
     for h in holdings:
-        h["price_usd"] = prices.get(h.get("mint"))
+        h["price_usd"] = prices.get(str(h.get("mint") or "").lower())
         h["usd_value"] = round((h.get("ui_amount") or 0) * h["price_usd"], 2) if h.get("price_usd") else None
+    _priced = sum(1 for h in holdings if h.get("price_usd"))
+    ranking = ("usd_value (CoinGecko simple/token_price)"
+               if holdings and _priced >= max(1, len(holdings) // 2)
+               else "ui_amount (prices unavailable for most holdings)")
     holdings.sort(key=lambda h: (h.get("usd_value") is None, -(h.get("usd_value") or 0)))
     targets = [h for h in holdings if (h.get("ui_amount") or 0) > 0][:max(0, min(max_full, 10))]
     if targets:
@@ -1591,6 +1628,19 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
 
         with ThreadPoolExecutor(max_workers=min(4, len(targets))) as executor:
             list(executor.map(_evaluate, targets))
+    # Resolve display names for unevaluated rows via CoinGecko's Solana
+    # token list (best-effort; never invent a name).
+    try:
+        _tl = http_json("https://tokens.coingecko.com/solana/all.json", timeout=10, retries=0)
+        _by_mint = {t.get("address"): t for t in (_tl.get("tokens") or []) if isinstance(t, dict)}
+        for h in holdings:
+            entry = _by_mint.get(h.get("mint")) or {}
+            if not h.get("symbol"):
+                h["symbol"] = entry.get("symbol")
+            if not h.get("name"):
+                h["name"] = entry.get("name")
+    except Exception:
+        pass
     return {"address": wallet_address, "holdings": holdings,
             "evaluated_count": len(targets), "ranking": ranking,
             "errors": list(getattr(sol_client, "_wallet_errors", []) or [])}
@@ -1621,6 +1671,7 @@ def build_report(query, cg_client, sol_client, days=7):
         "notes": [],
         "sources": [],
     }
+    gt_prov, jup_prov = [], []
     _cg_prov_start = len(getattr(cg_client, "provenance", []) or [])
     _sol_prov_start = len(getattr(sol_client, "provenance", []) or [])
     snapshot = {}
@@ -1799,6 +1850,7 @@ def build_report(query, cg_client, sol_client, days=7):
             pools = []
             source = None
             checked = False  # True only when a source actually responded
+            gt_prov = []
             if cg_client.api_key:
                 try:
                     pools = parse_pools(cg_client.onchain_pools("solana", mint_address), mint_address)
@@ -1808,14 +1860,16 @@ def build_report(query, cg_client, sol_client, days=7):
                 except ApiError as exc:
                     notes.append(f"CoinGecko onchain pools unavailable ({exc}); using fallback.")
             if not pools:
+                gt_client = GeckoTerminalClient()
                 try:
-                    pools = GeckoTerminalClient().top_pools(mint_address, limit=10)
+                    pools = gt_client.top_pools(mint_address, limit=10)
                     checked = True
                     if pools:
                         source = "GeckoTerminal public API (CoinGecko) — no CoinGecko key used for pools"
                 except ApiError as exc:
                     notes.append(f"Pool data unavailable from both sources: {exc}")
-            return pools, source, notes, checked
+                gt_prov = gt_client.provenance
+            return pools, source, notes, checked, gt_prov
 
         def _task_gt_info():
             if not cg_client.api_key:
@@ -1830,12 +1884,13 @@ def build_report(query, cg_client, sol_client, days=7):
             price = snap_now.get("price_usd")
             decimals = mint_block.get("decimals")
             if not price or decimals is None:
-                return None, []
+                return None, [], []
+            jup_client = JupiterClient()
             try:
                 amount_raw = int((1000.0 / float(price)) * (10 ** int(decimals)))
                 if amount_raw < 1:
-                    return None, []
-                quote = JupiterClient().quote(mint_address, SOL_MINT, amount_raw)
+                    return None, [], jup_client.provenance
+                quote = jup_client.quote(mint_address, SOL_MINT, amount_raw)
                 gap_pct = None
                 try:
                     sp = cg_client._get("/simple/price", {"ids": "solana", "vs_currencies": "usd"},
@@ -1847,11 +1902,33 @@ def build_report(query, cg_client, sol_client, days=7):
                         gap_pct = round((expected - out_amount) / expected * 100, 3)
                 except (ApiError, KeyError, TypeError, ValueError):
                     pass
-                return {"status": "ok", "amount_usd": 1000, "gap_pct": gap_pct, **quote}, []
+                return {"status": "ok", "amount_usd": 1000, "gap_pct": gap_pct, **quote}, [], jup_client.provenance
             except ApiError as exc:
-                return None, [f"Jupiter exit quote unavailable: {exc}"]
+                msg = str(exc)
+                # Network-blocked Jupiter (tunnel/429/timeout) is noise on
+                # every report — suppress the note, keep provenance only.
+                if any(k in msg for k in ("429", "tunnel", "Tunnel", "network", "timed out", "Timeout")):
+                    return None, [], jup_client.provenance
+                return None, [f"Jupiter exit quote unavailable: {exc}"], jup_client.provenance
 
-        with ThreadPoolExecutor(max_workers=7) as executor:
+        _deadline = time.time() + 25
+
+        def _await(fut, fallback, label):
+            """Bounded gather: one bad/slow task degrades, never kills the report."""
+            try:
+                return fut.result(timeout=max(1.0, _deadline - time.time()))
+            except Exception as exc:
+                fb = fallback()
+                note = f"background check failed/timed out ({label}, {type(exc).__name__})"
+                items = list(fb)
+                for i, v in enumerate(items):
+                    if isinstance(v, list):
+                        items[i] = [*v, note]
+                        break
+                return tuple(items)
+
+        executor = ThreadPoolExecutor(max_workers=7)
+        try:
             fut_conc = executor.submit(_task_concentration)
             fut_creator = executor.submit(_task_creator)
             fut_metadata = executor.submit(_task_metadata)
@@ -1859,19 +1936,21 @@ def build_report(query, cg_client, sol_client, days=7):
             fut_pools = executor.submit(_task_pools)
             fut_gt = executor.submit(_task_gt_info)
             fut_exit = executor.submit(_task_exit_slippage)
-            largest_accounts, concentration, conc_source, conc_notes = fut_conc.result()
+            largest_accounts, concentration, conc_source, conc_notes = _await(
+                fut_conc, lambda: ([], None, None, []), "concentration")
             report["largest_accounts"] = largest_accounts
             report["concentration"] = concentration
             report["concentration_source"] = conc_source
             report["notes"].extend(conc_notes)
-            creator, creator_notes = fut_creator.result()
+            creator, creator_notes = _await(fut_creator, lambda: (None, []), "creator")
             report["creator"] = creator
             report["notes"].extend(creator_notes)
-            metadata, metadata_notes = fut_metadata.result()
+            metadata, metadata_notes = _await(fut_metadata, lambda: (None, []), "metadata")
             report["metadata"] = metadata
             report["notes"].extend(metadata_notes)
-            report["authority_details"] = fut_auth.result()
-            pools, pools_source, pools_notes, pools_checked = fut_pools.result()
+            report["authority_details"] = _await(fut_auth, lambda: ({},), "authority")[0]
+            pools, pools_source, pools_notes, pools_checked, gt_prov = _await(
+                fut_pools, lambda: ([], None, [], False, []), "pools")
             report["notes"].extend(pools_notes)
             report["pools_checked"] = pools_checked
             if pools:
@@ -1879,12 +1958,15 @@ def build_report(query, cg_client, sol_client, days=7):
                 report["pools_source"] = pools_source
                 report["total_pool_reserve_usd"] = sum(p["reserve_usd"] or 0 for p in report["pools"])
                 report["sources"].append(f"Top pools via {pools_source}")
-            gt_info, gt_notes = fut_gt.result()
+            gt_info, gt_notes = _await(fut_gt, lambda: (None, []), "gt_info")
             report["gt_info"] = gt_info
             report["notes"].extend(gt_notes)
-            exit_slippage, exit_notes = fut_exit.result()
+            exit_slippage, exit_notes, jup_prov = _await(
+                fut_exit, lambda: (None, [], []), "exit_slippage")
             report["exit_slippage"] = exit_slippage
             report["notes"].extend(exit_notes)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     flags = risk_flags(
         snapshot,
@@ -1908,10 +1990,10 @@ def build_report(query, cg_client, sol_client, days=7):
     _sections = {
         "market snapshot": bool((report.get("snapshot") or {}).get("price_usd")),
         "price chart": bool((report.get("chart") or {}).get("points")),
-        "mint checks": bool(report.get("mint")),
+        "mint checks": bool(report.get("mint") and report["mint"].get("exists")),
         "pools": bool(report.get("pools")),
         "holders": bool(report.get("concentration")),
-        "metadata": report.get("metadata") is not None,
+        "metadata": bool(report.get("metadata") and report["metadata"].get("exists")),
     }
     report["data_completeness"] = {
         "sections_present": sum(1 for v in _sections.values() if v),
@@ -1921,6 +2003,7 @@ def build_report(query, cg_client, sol_client, days=7):
     report["provenance"] = (
         list(getattr(cg_client, "provenance", []) or [])[_cg_prov_start:]
         + list(getattr(sol_client, "provenance", []) or [])[_sol_prov_start:]
+        + list(gt_prov or []) + list(jup_prov or [])
     )[-100:]  # per-report slice: never ship the server's whole history
     report["narrative"] = build_narrative(report)
     return report
@@ -2061,10 +2144,10 @@ def evaluate_alerts(prev, curr, *, price_move_pct=10.0, band_worsened=True):
     if band_worsened and order.get(curr.get("band"), 0) > order.get(prev.get("band"), 0):
         alerts.append(f"RISK BAND WORSENED {prev.get('band')} -> {curr.get('band')} (score {curr.get('score')})")
     prev_mint, curr_mint = prev.get("mint") or {}, curr.get("mint") or {}
-    if curr_mint.get("exists") and not prev_mint.get("freeze_authority") \
+    if prev_mint.get("exists") and curr_mint.get("exists") and not prev_mint.get("freeze_authority") \
             and not prev_mint.get("authorities_unknown") and curr_mint.get("freeze_authority"):
         alerts.append("CRITICAL: freeze authority APPEARED on the mint since last check")
-    if curr_mint.get("exists") and not prev_mint.get("mint_authority") \
+    if prev_mint.get("exists") and curr_mint.get("exists") and not prev_mint.get("mint_authority") \
             and not prev_mint.get("authorities_unknown") and curr_mint.get("mint_authority"):
         alerts.append("CRITICAL: mint authority APPEARED on the mint since last check")
     prev_reserve, curr_reserve = prev.get("total_pool_reserve_usd"), curr.get("total_pool_reserve_usd")

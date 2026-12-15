@@ -630,9 +630,14 @@ class TestClassificationAndParsers(unittest.TestCase):
         self.assertEqual(by_addr["T2"], "program_vault")
         self.assertEqual(stats["wallet_top10_pct"], 15.0)
 
-    def test_concentration_raw_flag_still_fires_with_wallet_stats(self):
+    def test_concentration_raw_flag_gated_by_wallet_stats(self):
+        # Wallet-classified 0% + raw 95% = supply locked in vaults, not risky
+        # wallets: raw flag must NOT double-fire alongside wallet stats.
         flags = risk_flags({}, None, {}, concentration={"top10_pct": 95.0, "wallet_top10_pct": 0.0})
-        self.assertTrue(any("(raw)" in f["title"] for f in flags))
+        self.assertFalse(any("(raw)" in f["title"] for f in flags))
+        # Without classification, raw upper-bound flag still fires.
+        flags2 = risk_flags({}, None, {}, concentration={"top10_pct": 95.0})
+        self.assertTrue(any("(raw)" in f["title"] and f["level"] == "medium" for f in flags2))
 
     def test_gt_and_jupiter_parsers(self):
         gt = parse_gt_info({"data": {"attributes": {
@@ -745,7 +750,8 @@ class TestWalletRankingAndErrors(unittest.TestCase):
 
         fake_report = {"snapshot": {"symbol": "X", "name": "X", "price_usd": 1.0},
                        "score": 5, "band": "Low"}
-        with mock.patch.object(diligence, "build_report", return_value=fake_report):
+        with mock.patch.object(diligence, "build_report", return_value=fake_report), \
+                mock.patch.object(diligence, "http_json", return_value={"tokens": []}):
             rep = diligence.build_wallet_report("Wallet111", FakeCG(), FakeSol(), max_full=1)
         # $200 valuable token outranks 100k cheap units ($100)
         self.assertEqual(rep["holdings"][0]["mint"], "MintValuable")

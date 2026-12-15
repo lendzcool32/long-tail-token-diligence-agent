@@ -42,7 +42,7 @@ class TestMcpDispatcher(unittest.TestCase):
              "params": {"name": "analyze_token", "arguments": {}}},
             build_fn=_fake_report,
         )
-        self.assertTrue(resp["result"]["isError"])
+        self.assertEqual(resp["error"]["code"], -32602)
 
     def test_price_guard_tool(self):
         resp = handle_message(

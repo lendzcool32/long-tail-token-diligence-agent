@@ -146,6 +146,7 @@ def _pill(text, css_class):
 CSS = """
 *{box-sizing:border-box} ::selection{background:#e11d48;color:#fff}
 html{scroll-behavior:smooth}
+body{overflow-x:hidden}
 body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#f3ecec;
 background:radial-gradient(900px 520px at 12% -5%,rgba(225,29,72,.22),transparent 60%),
 radial-gradient(820px 520px at 92% 0%,rgba(153,27,27,.16),transparent 55%),
@@ -220,6 +221,7 @@ button{box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 6px 20px rgba(225,29,72,
 button:hover{transform:translateY(-1px)} button:disabled{opacity:.65;transform:none}
 .checking{position:fixed;inset:0;z-index:60;display:grid;place-items:center;background:rgba(4,2,3,.74);backdrop-filter:blur(7px)}
 .checking[hidden]{display:none!important}
+.more-tools{color:#a8a0a0;font-size:13px}.more-tools summary{cursor:pointer;padding:6px 0}
 .sample-banner{margin:0 0 14px;padding:12px 16px;border-radius:14px;border:1px solid rgba(225,29,72,.55);
 background:linear-gradient(145deg,rgba(225,29,72,.22),rgba(225,29,72,.06));font-weight:700;font-size:14px}
 .hero>*{min-width:0}.kpi .v{overflow-wrap:anywhere}
@@ -269,10 +271,10 @@ def sample_report():
             "homepage": "https://jup.ag", "twitter": "JupiterExchange", "github": None,
             "dev_commits_last_4_weeks": 57, "genesis_date": "2024-01-31", "image_url": None,
         },
-        "chart": {"points": 12, "first_usd": 0.213, "last_usd": 0.202, "change_pct": -5.2,
+        "chart": {"points": 8, "first_usd": 0.213, "last_usd": 0.202, "change_pct": -5.2,
                   "high_usd": 0.214, "low_usd": 0.187, "range_pct": 12.9, "daily_return_stdev_pct": 0.88,
                   "series": [[1734000000000 + i * 86400000, v] for i, v in enumerate(
-                      [0.213, 0.205, 0.19, 0.198, 0.207, 0.201, 0.195, 0.202, 0.21, 0.204, 0.199, 0.202])]},
+                      [0.213, 0.205, 0.19, 0.198, 0.207, 0.201, 0.195, 0.202])]},
         "mint": {"exists": True, "owner_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
                  "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "extensions": [],
                  "supply_raw": "6861485325994757", "decimals": 6, "ui_supply": 6861485325.99,
@@ -325,6 +327,7 @@ def sample_report():
         "score": 16, "band": "Low",
         "notes": ["SAMPLE fixture report — deterministic offline demo data. No live APIs were called."],
         "sources": ["SAMPLE fixture (offline demo mode)"],
+        "data_completeness": {"sections_present": 6, "sections_total": 6, "missing": []},
         "provenance": [{"source": "sample", "endpoint": "fixture", "cached": True, "at": "2026-12-14T00:00:00+00:00"}],
     }
 
@@ -348,6 +351,12 @@ document.querySelectorAll('form.search-form, form.wallet-form').forEach(function
   f.addEventListener('submit', function () {
     var overlay = document.getElementById('checking');
     if (overlay) { overlay.hidden = false; }
+    var sub = document.querySelector('.checking-sub');
+    if (sub) {
+      var stages = ['Fetching CoinGecko market data…', 'Checking Solana mint + holders…', 'Scoring risk…', 'Still working — public APIs are slow…'];
+      var si = 0;
+      setInterval(function () { si = Math.min(si + 1, stages.length - 1); sub.textContent = stages[si]; }, 2500);
+    }
     var btn = f.querySelector('button[type="submit"], button');
     if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
   });
@@ -485,7 +494,7 @@ def render_dashboard(report):
         if metadata.get("exists"):
             deep_parts.append(
                 f"<h3>Metaplex metadata</h3><p>PDA <code>{esc(metadata.get('pda'))}</code>, "
-                f"mutable: <b>{esc(metadata.get('is_mutable'))}</b>, update authority "
+                f"mutable: <b>{esc(str(metadata.get('is_mutable')).lower())}</b>, update authority "
                 f"<code>{esc(metadata.get('update_authority'))}</code></p>"
             )
         else:
@@ -494,7 +503,7 @@ def render_dashboard(report):
     if gt_info:
         deep_parts.append(
             f"<h3>GeckoTerminal intel</h3><p>GT score <b>{esc(gt_info.get('gt_score'))}</b> · "
-            f"honeypot: <b>{esc(gt_info.get('is_honeypot'))}</b> · developer holding "
+            f"honeypot: <b>{esc(str(gt_info.get('is_honeypot')).lower())}</b> · developer holding "
             f"<b>{esc(gt_info.get('developer_holding_percentage'))}%</b> · holders <b>{esc(gt_info.get('holders'))}</b></p>"
         )
     exit_info = report.get("exit_slippage") or {}
@@ -546,13 +555,20 @@ def render_dashboard(report):
             link_bits.append(f"<a href='{esc(url)}' target='_blank' rel='noopener'>{esc(label)}</a>")
     links_html = f"<div class='muted' style='margin-top:6px'>{' · '.join(link_bits)}</div>" if link_bits else ""
 
-    _is_sample = "SAMPLE" in str(name) or any(
-        str(n).startswith("Live lookup failed") for n in (report.get("notes") or []))
-    sample_banner = (
-        "<div class='sample-banner'>⚠ Showing a labelled SAMPLE fixture — live data was unavailable "
-        "(rate limit). Numbers below are demo data, not a live quote.</div>"
-        if _is_sample else ""
-    )
+    _live_failed = any(str(n).startswith("Live lookup failed") for n in (report.get("notes") or []))
+    _is_sample = "SAMPLE" in str(name) or _live_failed
+    if _live_failed:
+        sample_banner = (
+            "<div class='sample-banner'>⚠ Showing a labelled SAMPLE fixture — live data was unavailable "
+            "(rate limit). Numbers below are demo data, not a live quote.</div>"
+        )
+    elif _is_sample:
+        sample_banner = (
+            "<div class='sample-banner'>Showing SAMPLE fixture (offline demo) — "
+            "numbers below are demo data, not a live quote.</div>"
+        )
+    else:
+        sample_banner = ""
 
     trending_bits = []
     for item in report.get("trending") or []:
@@ -577,7 +593,8 @@ def render_dashboard(report):
         if isinstance(spot_val, (int, float)) and spot_val > 0:
             def _preset(label, quoted, size):
                 qs = urllib.parse.urlencode({"q": report.get("query"), "days": days,
-                                             "quoted_price": round(quoted, 8), "trade_usd": size})
+                                             "quoted_price": round(quoted, 8), "trade_usd": size,
+                                             **({"demo": "1"} if _is_sample else {})})
                 return f"<a href='/report?{esc(qs)}'>{esc(label)}</a>"
             presets_html = (
                 "<p class='muted'>Presets: "
@@ -599,6 +616,7 @@ def render_dashboard(report):
 <input type="hidden" name="days" value="{esc(days)}">
 <label>Quoted price $ <input name="quoted_price" type="number" step="any" min="0" value="{esc(guard.get('quoted_usd') or '')}" required></label>
 <label>Trade size $ <input name="trade_usd" type="number" step="any" min="0" value="{esc(guard.get('trade_size_usd') or 1000)}" required></label>
+<label>Side <select name="side" aria-label="Trade side"><option value="buy"{' selected' if guard.get('side', 'buy') == 'buy' else ''}>Buy</option><option value="sell"{' selected' if guard.get('side') == 'sell' else ''}>Sell</option></select></label>
 <button type="submit">Run price guard</button></form>
 {presets_html}</section>"""
 
@@ -627,6 +645,7 @@ def render_dashboard(report):
 <select name="days" aria-label="Days">{''.join(f"<option {'selected' if str(days)==d else ''} value='{d}'>{d}d</option>" for d in ('1','7','14','30'))}</select>
 <button type="submit">Run check</button>
 </form>
+<details class="more-tools"><summary>Wallet · Compare tools</summary>
 <form class="search-form wallet-form" method="GET" action="/wallet">
 <input name="address" size="28" placeholder="Wallet address" aria-label="Wallet address" required>
 <button type="submit">Wallet check</button>
@@ -635,6 +654,7 @@ def render_dashboard(report):
 <input name="q" size="26" placeholder="Compare: bonk, jup" aria-label="Compare tokens">
 <button type="submit">Compare</button>
 </form>
+</details>
 </header>
 {sample_banner}
 

@@ -102,7 +102,7 @@ Attributed in every memo/dashboard footer: *Market data via CoinGecko API*.
 | `GET /onchain/networks/solana/tokens/{address}/top_holders` | ranked holders with percentages (keyed path) |
 | `GET /onchain/networks/solana/tokens/{address}/info` | GeckoTerminal intel: GT score, honeypot flag, developer holding % (keyed path) |
 
-Reliability: bounded retries with backoff on 429/5xx (honours `Retry-After`),
+Reliability: bounded retries with backoff on 429/5xx (honours `Retry-After`, capped at 5s so the demo never stalls),
 60-second disk response cache (`.cache/`, monitor mode bypasses it), and
 explicit `n/a` degradation — a failed section is labelled, never fabricated.
 

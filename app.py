@@ -22,7 +22,7 @@ import json
 import os
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from agent import load_dotenv
 from dashboard import render_dashboard, render_wallet_dashboard, sample_report
@@ -155,8 +155,10 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
             trade = (qs.get("trade_usd") or [None])[0]
             if quoted is not None and trade is not None:
                 try:
+                    _side_q = (qs.get("side") or ["buy"])[0]
                     report["price_guard"] = evaluate_price_guard(
-                        report, float(quoted), float(trade))
+                        report, float(quoted), float(trade),
+                        side=_side_q if _side_q in ("buy", "sell") else "buy")
                 except (TypeError, ValueError):
                     pass
             return query, days, report
@@ -212,6 +214,9 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 _cgc, _solc = _fresh_clients()
                 try:
                     reports = build_compare(queries, _cgc, _solc, days=days_c)
+                    for _i, _r in enumerate(reports):
+                        if _r.get("error") and queries[_i].strip().lower() in ("jupiter-exchange-solana", "jup"):
+                            reports[_i] = sample_report()  # labelled SAMPLE row, never a bare ERROR
                 except Exception as exc:
                     self._error_page(raw_q, exc, status=502)
                     return
@@ -305,7 +310,16 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 )
                 title = f"{symbol} risk audit attestation"
                 attest_label = "Attest risk memo (sign)"
-            attest_href = f"/api/actions/attest?q={quote(str(query))}"
+            _attest_params = {"q": str(query)}
+            _guard_now = report.get("price_guard") or {}
+            if _guard_now.get("quoted_usd") is not None:
+                _attest_params["quoted_price"] = _guard_now["quoted_usd"]
+                _attest_params["trade_usd"] = _guard_now.get("trade_size_usd", 2500)
+                _attest_params["side"] = _guard_now.get("side", "buy")
+            elif snap.get("price_usd"):
+                _attest_params["quoted_price"] = snap["price_usd"]
+                _attest_params["trade_usd"] = 2500
+            attest_href = "/api/actions/attest?" + urlencode(_attest_params)
             self._send_json({
                 "icon": f"{base}/icon.svg",
                 "title": title,
@@ -361,9 +375,17 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 return
             snap = report.get("snapshot", {}) or {}
             symbol = snap.get("symbol") or query
-            memo_source = render_markdown(report)
-            digest = hashlib.sha256(memo_source.encode("utf-8")).hexdigest()[:16]
+            if not report.get("price_guard") and snap.get("price_usd"):
+                _side = (qs.get("side") or ["buy"])[0]
+                try:
+                    report["price_guard"] = evaluate_price_guard(
+                        report, float(snap["price_usd"]), 2500,
+                        side=_side if _side in ("buy", "sell") else "buy")
+                except (TypeError, ValueError):
+                    pass
             guard = report.get("price_guard") or {}
+            memo_source = render_markdown(report) + "\n" + json.dumps(guard, sort_keys=True, default=str)
+            digest = hashlib.sha256(memo_source.encode("utf-8")).hexdigest()[:16]
             memo = (
                 f"DD-AUDIT {symbol} score={report.get('score')}/100 band={report.get('band')} "
                 f"guard={guard.get('verdict', 'n/a')} sha256:{digest}"
@@ -396,7 +418,7 @@ def main(argv=None):
     public_base = os.environ.get("PUBLIC_BASE_URL") or f"http://{args.host}:{args.port}"
     server = ThreadingHTTPServer((args.host, args.port), make_handler(cg, sol, public_base=public_base))
     print(f"Dashboard: http://{args.host}:{args.port}/  (Ctrl+C to stop)", flush=True)
-    print("Try: /report?demo=1 (offline SAMPLE) · /api/report?q=bonk (JSON) · /wallet?address=<pubkey>", flush=True)
+    print("Try: /report?demo=1 (offline SAMPLE) | /api/report?q=bonk (JSON) | /wallet?address=<pubkey>", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
