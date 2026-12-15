@@ -742,7 +742,7 @@ def render_wallet_dashboard(wallet_report):
 <header class="topbar"><div class="brand"><span class="mark">✓</span><span>TOKEN <span class="grad">DUE-DILIGENCE</span></span></div>
 <a href="/">← Token check</a></header>
 <section class="card"><h2>Wallet holdings risk check</h2>
-<p class="muted">Wallet <code>{esc(wallet_report.get('address'))}</code> · {esc(wallet_report.get('evaluated_count'))} of {esc(wallet_report.get('holdings_total') or len(holdings))} holdings fully evaluated (ranked by {esc(wallet_report.get('ranking') or 'ui_amount')}){(' · showing top 200 of ' + esc(wallet_report.get('holdings_total'))) if wallet_report.get('truncated') else ''} · read-only, nothing signed{(" · ⚠ RPC errors (holdings may be incomplete): " + esc("; ".join(wallet_report.get('errors') or []))) if wallet_report.get('errors') else ""}</p>
+<p class="muted">Wallet <code>{esc(wallet_report.get('address'))}</code> · {esc(wallet_report.get('evaluated_count'))} of {esc(wallet_report.get('holdings_total') or len(holdings))} holdings fully evaluated (ranked by {esc(wallet_report.get('ranking') or 'ui_amount')}){(' · showing first 100 of ' + esc(wallet_report.get('holdings_total'))) if wallet_report.get('truncated') else ''} · read-only, nothing signed{(" · ⚠ RPC errors (holdings may be incomplete): " + esc("; ".join(wallet_report.get('errors') or []))) if wallet_report.get('errors') else ""}</p>
 <div class="scroll-x"><table><thead><tr><th>Token</th><th>UI amount</th><th>Price</th><th>Risk</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>
 <p class="muted">Market data via <a href="https://www.coingecko.com/en/api">CoinGecko API</a> · Solana checks via public JSON-RPC · Research tool only — not financial advice.</p></section>
 </main>

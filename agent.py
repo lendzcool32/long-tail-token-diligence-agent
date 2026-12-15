@@ -34,6 +34,7 @@ from diligence import (
     build_wallet_report,
     evaluate_alerts,
     evaluate_price_guard,
+    jupiter_quote_for_trade,
     render_compare_markdown,
     render_markdown,
 )
@@ -197,17 +198,21 @@ def main(argv=None):
               "COINGECKO_API_KEY (see .env.example) and wait/retry.", file=sys.stderr)
         if args.out and not args.compare and not args.wallet and not args.sample and args.query:
             try:
-                with open(args.out, "w", encoding="utf-8") as fh:
+                # Distinct error path: never clobber a previous good memo/example.
+                err_path = args.out[:-3] + ".error.md" if args.out.endswith(".md") else args.out + ".error.md"
+                with open(err_path, "w", encoding="utf-8") as fh:
                     fh.write(f"# Lookup failed — {args.query[0]}\n\n{exc}\n\n"
                              "Hint: public API limits are strict. Wait a minute and retry, set a free "
                              "COINGECKO_API_KEY in .env, or run `python agent.py --sample` for the offline demo.\n")
-                print(f"[wrote error memo to {args.out}]", file=sys.stderr)
+                print(f"[wrote error memo to {err_path}]", file=sys.stderr)
             except OSError:
                 pass
         return 2
 
     if args.price_guard is not None and isinstance(payload, dict):
-        payload["price_guard"] = evaluate_price_guard(payload, args.price_guard, args.trade_usd, side=args.side)
+        payload["price_guard"] = evaluate_price_guard(
+            payload, args.price_guard, args.trade_usd, side=args.side,
+            jupiter_quote=jupiter_quote_for_trade(payload, args.trade_usd))
         _g = payload["price_guard"]
         def _gv(v):
             return "n/a" if v is None else str(v)

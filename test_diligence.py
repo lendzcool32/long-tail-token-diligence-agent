@@ -614,6 +614,13 @@ class TestPriceGuardMath(unittest.TestCase):
         guard = evaluate_price_guard(self._rep(), 1.20, 100)
         self.assertEqual(guard["verdict"], "BLOCK")
 
+    def test_jupiter_impact_blocks(self):
+        guard = evaluate_price_guard(
+            self._rep(), 1.0, 100,
+            jupiter_quote={"out_amount": "1", "price_impact_pct": 15.0, "route_steps": 2})
+        self.assertEqual(guard["verdict"], "BLOCK")
+        self.assertEqual(guard["jupiter"]["price_impact_pct"], 15.0)
+
 
 class TestClassificationAndParsers(unittest.TestCase):
     def test_classify_wallet_vs_vault(self):
@@ -902,6 +909,28 @@ class TestWalletMajorsFirst(unittest.TestCase):
         self.assertIn("So11111111111111111111111111111111111111112", evaluated_mints)
         self.assertIn("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", evaluated_mints)
         self.assertEqual(rep["evaluated_count"], 2)
+
+
+class TestWalletTruncation(unittest.TestCase):
+    def test_cap_after_ranking_fields_set(self):
+        class FakeSol(SolanaClient):
+            def wallet_holdings(self, addr):
+                self._wallet_errors = []
+                return [{"mint": f"Mint{i:03d}", "ui_amount": float(1000 - i),
+                         "decimals": 6, "token_program": "t"} for i in range(250)]
+
+        class FakeCG:
+            def _get(self, *a, **k):
+                raise ApiError("HTTP 429")
+
+        fake_report = {"snapshot": {"symbol": "X", "name": "X", "price_usd": 1.0},
+                       "score": 5, "band": "Low"}
+        with mock.patch.object(diligence, "build_report", return_value=fake_report), \
+                mock.patch.object(diligence, "http_json", return_value={"tokens": []}):
+            rep = diligence.build_wallet_report("Wallet111", FakeCG(), FakeSol(), max_full=2)
+        self.assertEqual(len(rep["holdings"]), 200)
+        self.assertEqual(rep["holdings_total"], 250)
+        self.assertTrue(rep["truncated"])
 
 
 class TestWalletHoldings(unittest.TestCase):

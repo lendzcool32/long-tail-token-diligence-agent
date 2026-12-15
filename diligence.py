@@ -608,6 +608,7 @@ SYSTEM_PROGRAM_ID = "11111111111111111111111111111111"  # 32 ones = 32 zero byte
 STAKE_PROGRAM_ID = "Stake11111111111111111111111111111111111111"
 SOL_MINT = "So11111111111111111111111111111111111111112"
 USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
 _ED25519_P = 2**255 - 19
 _ED25519_D = (-121665 * pow(121666, _ED25519_P - 2, _ED25519_P)) % _ED25519_P
 
@@ -1492,8 +1493,27 @@ def parse_jupiter_quote(payload):
     }
 
 
+def jupiter_quote_for_trade(report, trade_size_usd):
+    """Best-effort live Jupiter quote for the guard. None when unavailable."""
+    snap = report.get("snapshot") or {}
+    price = _to_float(snap.get("price_usd"))
+    mint = snap.get("solana_mint") or (report.get("mint") or {}).get("mint")
+    decimals = (report.get("mint") or {}).get("decimals")
+    size = _to_float(trade_size_usd)
+    if not price or not mint or decimals is None or not size or size <= 0:
+        return None
+    try:
+        amount_raw = int((size / price) * (10 ** int(decimals)))
+        if amount_raw < 1:
+            return None
+        return JupiterClient().quote(mint, SOL_MINT, amount_raw)
+    except Exception:
+        return None
+
+
 def evaluate_price_guard(report, quoted_price_usd, trade_size_usd,
-                         max_deviation_pct=2.0, max_impact_pct=3.0, side="buy"):
+                         max_deviation_pct=2.0, max_impact_pct=3.0, side="buy",
+                         jupiter_quote=None):
     """Pre-trade swap guard: quoted execution price vs grounded reference.
 
     Deterministic math only: deviation vs CoinGecko spot, estimated impact
@@ -1548,13 +1568,19 @@ def evaluate_price_guard(report, quoted_price_usd, trade_size_usd,
         reasons.append(f"high-severity flag: {flag.get('title')}")
     if report.get("band") in ("Medium", "High"):
         reasons.append(f"token risk band is {report.get('band')} (score {report.get('score')}) — caution advised")
+    jupiter_impact = (jupiter_quote or {}).get("price_impact_pct") if isinstance(jupiter_quote, dict) else None
+    if jupiter_impact is not None:
+        reasons.append(f"Jupiter live quote impact {jupiter_impact:.2f}% at ${size:,.0f}")
 
     if invalid or (deviation_pct is not None and deviation_pct > 10) \
-            or (impact_pct is not None and impact_pct > 10) or freeze_active or high_flags:
+            or (impact_pct is not None and impact_pct > 10) \
+            or (jupiter_impact is not None and jupiter_impact >= 10) \
+            or freeze_active or high_flags:
         verdict = "BLOCK"
     elif deviation_pct is None or depth is None \
             or (deviation_pct is not None and deviation_pct > max_deviation_pct) \
             or (impact_pct is not None and impact_pct > max_impact_pct) \
+            or (jupiter_impact is not None and jupiter_impact >= 3) \
             or report.get("band") == "High":
         verdict = "WARN"
     else:
@@ -1570,7 +1596,9 @@ def evaluate_price_guard(report, quoted_price_usd, trade_size_usd,
         "token_side_depth_usd": depth,
         "deepest_pool_reserve_usd": (depth * 2 if depth else None),
         "side": side,
-        "citations": [f"CoinGecko spot price_usd={spot}", f"deepest pool reserve_usd≈{depth * 2 if depth else None} (token-side est. {depth})"],
+        "jupiter": jupiter_quote,
+        "citations": [f"CoinGecko spot price_usd={spot}", f"deepest pool reserve_usd≈{depth * 2 if depth else None} (token-side est. {depth})"]
+        + ([f"Jupiter quote priceImpactPct={jupiter_impact}"] if jupiter_impact is not None else []),
         "max_safe_trade_usd": max_safe_usd,
         "reasons": reasons,
         "score": report.get("score"),
@@ -1607,7 +1635,9 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
     # Rank by estimated USD value (batched CG simple prices): ranking by raw
     # uiAmount across tokens is meaningless (dust tokens dwarf SOL value).
     prices = {}
-    _mints = [h["mint"] for h in holdings if h.get("mint")][:150]
+    _priority_mints = [SOL_MINT, USDC_MINT, USDT_MINT]
+    _mints = ([h["mint"] for h in holdings if h.get("mint") in _priority_mints]
+              + [h["mint"] for h in holdings if h.get("mint") and h.get("mint") not in _priority_mints])[:150]
     for _i in range(0, len(_mints), 50):
         try:
             resp = cg_client._get(
@@ -1655,6 +1685,8 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
 
         with ThreadPoolExecutor(max_workers=min(4, len(targets))) as executor:
             list(executor.map(_evaluate, targets))
+    _holdings_total = len(holdings)
+    holdings = holdings[:200]  # cap AFTER USD ranking; majors already evaluated above
     # Resolve display names for unevaluated rows via CoinGecko's Solana
     # token list (best-effort; never invent a name).
     try:
@@ -1669,6 +1701,7 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
         pass
     return {"address": wallet_address, "holdings": holdings,
             "evaluated_count": len(targets), "ranking": ranking,
+            "holdings_total": _holdings_total, "truncated": _holdings_total > 200,
             "errors": list(getattr(sol_client, "_wallet_errors", []) or [])}
 
 
@@ -2157,8 +2190,14 @@ def build_compare(queries, cg_client, sol_client, days=7):
     from concurrent.futures import ThreadPoolExecutor
 
     def _one(q):
+        # Fresh clients per query: per-report provenance stays uncontaminated
+        # (shared disk cache still dedupes upstream calls).
+        _cg = CoingeckoClient(api_key=cg_client.api_key, tier=getattr(cg_client, "tier", None),
+                              base_url=cg_client.base_url, cache_dir=cg_client.cache_dir,
+                              cache_ttl=cg_client.cache_ttl)
+        _sol = SolanaClient(rpc_url=sol_client.rpc_url)
         try:
-            return build_report(q, cg_client, sol_client, days=days)
+            return build_report(q, _cg, _sol, days=days)
         except Exception as exc:
             return {"query": q, "error": f"{type(exc).__name__}: {exc}"[:300],
                     "snapshot": {}, "flags": [],

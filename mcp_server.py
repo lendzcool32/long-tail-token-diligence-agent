@@ -33,6 +33,7 @@ from diligence import (
     build_report,
     build_wallet_report,
     evaluate_price_guard,
+    jupiter_quote_for_trade,
     looks_like_mint,
     render_compare_markdown,
     render_markdown,
@@ -45,6 +46,8 @@ TOOLS = [
     {
         "name": "analyze_token",
         "description": "Full grounded due-diligence report for one Solana token (CoinGecko market data + Solana RPC mint/Token-2022/holder/metadata checks, explainable risk score).",
+        "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                      "idempotentHint": True, "openWorldHint": True},
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -57,6 +60,8 @@ TOOLS = [
     {
         "name": "compare_tokens",
         "description": "Side-by-side risk comparison table for 2 or more tokens.",
+        "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                      "idempotentHint": True, "openWorldHint": True},
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -70,6 +75,8 @@ TOOLS = [
     {
         "name": "check_swap_price_guard",
         "description": "Pre-trade swap gate: compare a quoted execution price against the CoinGecko reference price and deepest-pool slippage; returns ALLOW/WARN/BLOCK with reasons.",
+        "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                      "idempotentHint": True, "openWorldHint": True},
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -83,6 +90,8 @@ TOOLS = [
     {
         "name": "wallet_check",
         "description": "Check a Solana wallet: list its SPL/Token-2022 holdings and fully score the largest few (read-only, nothing signed).",
+        "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                      "idempotentHint": True, "openWorldHint": True},
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -250,7 +259,8 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
                     report = build_report(query, c, s, days=7)
                 guard = evaluate_price_guard(
                     report, float(quoted), float(trade),
-                    side="sell" if str(args.get("side") or "buy").lower() == "sell" else "buy")
+                    side="sell" if str(args.get("side") or "buy").lower() == "sell" else "buy",
+                    jupiter_quote=jupiter_quote_for_trade(report, float(trade)))
                 lines = [
                     f"Swap price-guard for {query}: {guard['verdict']}",
                     f"Spot (CoinGecko): ${guard['spot_usd']} · Quoted: ${guard['quoted_usd']}",

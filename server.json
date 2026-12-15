@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.lendzcool32/token-due-diligence-agent",
+  "description": "Grounded Solana token due-diligence agent: CoinGecko market/onchain data + Solana RPC mint, Token-2022, holder-classification, metadata and creator checks, explainable risk score, swap price-guard, wallet holdings check. Read-only, zero install beyond Python 3.9+ stdlib.",
+  "repository": {
+    "url": "https://github.com/lendzcool32/long-tail-token-diligence-agent",
+    "source": "github"
+  },
+  "version": "1.0.0",
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/lendzcool32/token-due-diligence-agent",
+      "version": "1.0.0",
+      "transport": {
+        "type": "stdio",
+        "command": "python",
+        "args": ["mcp_server.py"]
+      }
+    }
+  ]
+}

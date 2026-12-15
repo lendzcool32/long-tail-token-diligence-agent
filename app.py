@@ -36,6 +36,7 @@ from diligence import (
     build_wallet_report,
     evaluate_price_guard,
     http_json,
+    jupiter_quote_for_trade,
     looks_like_mint,
     render_compare_markdown,
     render_markdown,
@@ -170,7 +171,8 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                     _side_q = (qs.get("side") or ["buy"])[0]
                     report["price_guard"] = evaluate_price_guard(
                         report, float(quoted), float(trade),
-                        side=_side_q if _side_q in ("buy", "sell") else "buy")
+                        side=_side_q if _side_q in ("buy", "sell") else "buy",
+                        jupiter_quote=jupiter_quote_for_trade(report, float(trade)))
                 except (TypeError, ValueError):
                     pass
             return query, days, report
@@ -420,12 +422,15 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 return
             snap = report.get("snapshot", {}) or {}
             symbol = snap.get("symbol") or query
-            if not report.get("price_guard") and snap.get("price_usd"):
+            if parsed.path.endswith("price-check") and not report.get("price_guard") and snap.get("price_usd"):
                 _side = (qs.get("side") or ["buy"])[0]
                 try:
+                    _quoted = float((qs.get("quoted_price") or [snap["price_usd"]])[0])
+                    _trade = float((qs.get("trade_usd") or [2500])[0])
                     report["price_guard"] = evaluate_price_guard(
-                        report, float(snap["price_usd"]), 2500,
-                        side=_side if _side in ("buy", "sell") else "buy")
+                        report, _quoted, _trade,
+                        side=_side if _side in ("buy", "sell") else "buy",
+                        jupiter_quote=jupiter_quote_for_trade(report, _trade))
                 except (TypeError, ValueError):
                     pass
             guard = report.get("price_guard") or {}
