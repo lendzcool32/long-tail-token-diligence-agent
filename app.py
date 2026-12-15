@@ -31,11 +31,13 @@ from diligence import (
     ApiError,
     CoingeckoClient,
     SolanaClient,
+    build_compare,
     build_report,
     build_wallet_report,
     evaluate_price_guard,
     http_json,
     looks_like_mint,
+    render_compare_markdown,
     render_markdown,
 )
 from solana_tx import build_unsigned_memo_tx
@@ -140,6 +142,11 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
             if (qs.get("demo") or [""])[0] in ("1", "true", "yes"):
                 report = sample_report()
                 report["days"] = days
+                if query.lower() not in ("", "jupiter-exchange-solana", "jup"):
+                    report["notes"] = (
+                        [f"SAMPLE demo ignores q={query} (Jupiter fixture)."]
+                        + (report.get("notes") or [])
+                    )
             else:
                 _cg2, _sol2 = _fresh_clients()
                 report = build_report(query, _cg2, _sol2, days=days)
@@ -191,6 +198,33 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 return
             if path == "/api/actions/attest":
                 self._handle_blink_get(qs, action="attest")
+                return
+            if path == "/compare":
+                raw_q = (qs.get("q") or [""])[0]
+                queries = [q.strip() for q in raw_q.split(",") if q.strip()]
+                if len(queries) < 2:
+                    self._error_page("compare", "Compare needs ?q=token1,token2 (comma-separated)", status=400)
+                    return
+                try:
+                    days_c = min(max(int((qs.get("days") or ["7"])[0]), 1), 90)
+                except ValueError:
+                    days_c = 7
+                _cgc, _solc = _fresh_clients()
+                try:
+                    reports = build_compare(queries, _cgc, _solc, days=days_c)
+                except Exception as exc:
+                    self._error_page(raw_q, exc, status=502)
+                    return
+                text = render_compare_markdown(reports)
+                self._send(
+                    "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+                    "<title>Compare — Token due-diligence</title>"
+                    "<style>body{font-family:system-ui;background:#050304;color:#f3ecec;margin:0}"
+                    "main{max-width:1000px;margin:0 auto;padding:24px}"
+                    "pre{white-space:pre-wrap;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);"
+                    "border-radius:14px;padding:16px;overflow-x:auto} a{color:#7dd3fc}</style></head><body><main>"
+                    f"<p><a href='/'>← Token check</a></p><pre>{html_mod.escape(text)}</pre></main></body></html>"
+                )
                 return
             if path == "/api/report":
                 try:

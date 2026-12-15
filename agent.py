@@ -163,14 +163,19 @@ def main(argv=None):
             payload = build_wallet_report(args.wallet, cg, sol)
             _lines = [f"# Wallet check — {args.wallet}", "",
                       f"{len(payload.get('holdings') or [])} holdings · "
-                      f"{payload.get('evaluated_count')} fully evaluated (largest first)", "",
+                      f"{payload.get('evaluated_count')} fully evaluated (ranked by {payload.get('ranking') or 'ui_amount'})", "",
                       "| Token | UI amount | Price | Risk |", "|---|---:|---:|---|"]
             for _h in payload.get("holdings") or []:
                 _label = _h.get("symbol") or _h.get("name") or _h.get("mint")
                 _risk = (f"{_h.get('score')}/100 {_h.get('band')}"
                          if _h.get("evaluated") and not _h.get("error")
                          else ("error" if _h.get("error") else "not evaluated"))
-                _lines.append(f"| {_label} | {_h.get('ui_amount')} | {_h.get('price_usd')} | {_risk} |")
+                _price = f"${_h['price_usd']}" if isinstance(_h.get("price_usd"), (int, float)) else "n/a"
+                _lines.append(f"| {_label} | {_h.get('ui_amount')} | {_price} | {_risk} |")
+            if payload.get("ranking"):
+                _lines.append(f"\nRanked by: {payload['ranking']}")
+            for _err in payload.get("errors") or []:
+                _lines.append(f"RPC error (holdings may be incomplete): {_err}")
             text = "\n".join(_lines) + "\n"
         elif args.sample:
             from dashboard import sample_report
@@ -193,10 +198,13 @@ def main(argv=None):
     if args.price_guard is not None and isinstance(payload, dict):
         payload["price_guard"] = evaluate_price_guard(payload, args.price_guard, args.trade_usd)
         _g = payload["price_guard"]
+        def _gv(v):
+            return "n/a" if v is None else str(v)
+
         text += (f"\n## Swap price-guard: {_g['verdict']}\n\n"
-                 f"Spot ${_g['spot_usd']} · Quoted ${_g['quoted_usd']} · "
-                 f"Deviation {_g['deviation_pct']}% · Est. impact {_g['estimated_impact_pct']}% · "
-                 f"Max safe trade ${_g['max_safe_trade_usd']}\n\n"
+                 f"Spot ${_gv(_g['spot_usd'])} · Quoted ${_gv(_g['quoted_usd'])} · "
+                 f"Adverse deviation {_gv(_g['deviation_pct'])}% · Est. impact {_gv(_g['estimated_impact_pct'])}% · "
+                 f"Max safe trade ${_gv(_g['max_safe_trade_usd'])}\n\n"
                  + "\n".join(f"- {r}" for r in _g["reasons"]) + "\n")
 
     print(text)

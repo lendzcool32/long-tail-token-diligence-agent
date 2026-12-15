@@ -727,16 +727,62 @@ class TestRegressionFixes(unittest.TestCase):
         self.assertFalse(any(f["level"] == "high" for f in flags))
 
 
+class TestWalletRankingAndErrors(unittest.TestCase):
+    def test_usd_ranking_and_errors_surfaced(self):
+        class FakeSol(SolanaClient):
+            def wallet_holdings(self, addr):
+                self._wallet_errors = ["Token… program: HTTP 429"]
+                return [
+                    {"mint": "MintCheap", "ui_amount": 100000.0, "decimals": 6, "token_program": "t"},
+                    {"mint": "MintValuable", "ui_amount": 2.0, "decimals": 9, "token_program": "t"},
+                ]
+
+        class FakeCG:
+            def _get(self, path, params=None, timeout=20, retries=2):
+                if path == "/simple/token_price/solana":
+                    return {"MintCheap": {"usd": 0.001}, "MintValuable": {"usd": 100.0}}
+                raise ApiError("unused")
+
+        fake_report = {"snapshot": {"symbol": "X", "name": "X", "price_usd": 1.0},
+                       "score": 5, "band": "Low"}
+        with mock.patch.object(diligence, "build_report", return_value=fake_report):
+            rep = diligence.build_wallet_report("Wallet111", FakeCG(), FakeSol(), max_full=1)
+        # $200 valuable token outranks 100k cheap units ($100)
+        self.assertEqual(rep["holdings"][0]["mint"], "MintValuable")
+        self.assertTrue(rep["ranking"].startswith("usd_value"))
+        self.assertEqual(rep["errors"], ["Token… program: HTTP 429"])
+
+    def test_classify_holder_addresses(self):
+        class FakeSol(SolanaClient):
+            def rpc(self, method, params):
+                return {"result": {"value": [
+                    {"owner": SYSTEM_PROGRAM_ID},
+                    {"owner": "SomeVaultProgram111"},
+                ]}}
+
+        accounts = [{"address": "W1", "ui_amount": 100.0}, {"address": "V1", "ui_amount": 300.0}]
+        enriched, stats = FakeSol().classify_holder_addresses(accounts, supply_ui=400.0)
+        by_addr = {a["address"]: a["classification"] for a in enriched}
+        self.assertEqual(by_addr["W1"], "wallet")
+        self.assertEqual(by_addr["V1"], "program_vault")
+        self.assertEqual(stats["wallet_top10_pct"], 25.0)
+
+    def test_price_precision(self):
+        self.assertEqual(diligence._fmt_usd(0.00000216), "$0.00000216")
+        self.assertEqual(diligence._fmt_usd(0.202), "$0.202000")
+
+
 class TestWalletHoldings(unittest.TestCase):
     def test_sums_duplicate_mint_accounts(self):
         class FakeWalletSolana(SolanaClient):
             def rpc(self, method, params):
                 if params[1].get("programId") == "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA":
-                    return {"result": {"value": [
-                        {"data": {"parsed": {"info": {"mint": "MintA", "tokenAmount": {"uiAmount": 5, "decimals": 6}}}}},
-                        {"data": {"parsed": {"info": {"mint": "MintA", "tokenAmount": {"uiAmount": 7, "decimals": 6}}}}},
-                        {"data": {"parsed": {"info": {"mint": "MintB", "tokenAmount": {"uiAmount": 1, "decimals": 0}}}}},
-                    ]}}
+                    # Real RPC shape: {"pubkey": ..., "account": {"data": {"parsed": ...}}}
+                    def acct(mint, ui, dec):
+                        return {"pubkey": "SomeTokenAccount111111111111111111111",
+                                "account": {"data": {"parsed": {"info": {
+                                    "mint": mint, "tokenAmount": {"uiAmount": ui, "decimals": dec}}}}}}
+                    return {"result": {"value": [acct("MintA", 5, 6), acct("MintA", 7, 6), acct("MintB", 1, 0)]}}
                 return {"result": {"value": []}}
 
         holdings = FakeWalletSolana().wallet_holdings("Wallet111")

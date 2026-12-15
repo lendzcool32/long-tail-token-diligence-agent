@@ -94,7 +94,7 @@ Attributed in every memo/dashboard footer: *Market data via CoinGecko API*.
 | `GET /search` | resolve ticker/name → coin id |
 | `GET /coins/{id}` | snapshot, categories, Solana platform/mint address, ATH, supply |
 | `GET /coins/{id}/market_chart` | chart window (default 7d): change, range, volatility, dashboard series |
-| `GET /coins/markets?category=` | same-category comparables (capped at 3 attempts — best-effort) |
+| `GET /coins/markets?category=` | same-category comparables (proper category-id mapping, short timeout, best-effort) |
 | `GET /onchain/networks/solana/tokens/{address}` | raw-mint basics (key required, graceful note otherwise) |
 | `GET /onchain/networks/solana/tokens/{address}/pools` | top pools by reserves (key required; labelled GeckoTerminal fallback otherwise) |
 | `GET /coins/solana/contract/{address}` | resolve a raw mint to its CoinGecko listing (public, no key) |
@@ -123,7 +123,9 @@ Via public JSON-RPC (`https://api.mainnet-beta.solana.com` by default,
 - Read-only by design: the agent never signs, holds funds, or trades —
   per the track FAQ, research/monitoring/reporting agents are welcome, and
   this one's autonomy is *watching and alerting*, which is exactly the
-  "acts reliably on its own" lens for this track.
+  "acts reliably on its own" lens for this track. The one signing-adjacent
+  surface is Blinks: `/api/actions/attest` returns an *unsigned* Memo
+  attestation transaction that only the user's wallet ever signs.
 
 ## Architecture
 
@@ -198,7 +200,9 @@ Live examples captured from real runs: [`example-jupiter-memo.md`](example-jupit
 ```
 app.py            dashboard server (127.0.0.1, stdlib http.server)
 dashboard.py      report → HTML renderer + inline-SVG price chart (escaped, no external assets)
-agent.py          CLI: memo / compare / watch / html+json export, .env loader
+agent.py          CLI: memo / compare / watch / wallet / price-guard / sample, .env loader
+mcp_server.py     MCP stdio server (analyze_token, compare_tokens, check_swap_price_guard, wallet_check)
+solana_tx.py      unsigned SPL Memo transaction serializer for Blinks attestation
 diligence.py      CoinGecko + Solana RPC + pools clients, risk flags, narrative, alerts, cache/retries
 test_diligence.py + test_dashboard.py + test_mcp.py   80+ offline tests (fixtures/mocks, no network)
 assets/           demo-intro.mp4 (Blender title animation for the demo video)

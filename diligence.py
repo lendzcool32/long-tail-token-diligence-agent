@@ -395,19 +395,31 @@ class SolanaClient:
             return accounts, None
 
     def wallet_holdings(self, wallet_address):
-        """All SPL + Token-2022 token accounts of a wallet (no signing)."""
+        """All SPL + Token-2022 token accounts of a wallet (no signing).
+
+        Per-program RPC failures are collected in self._wallet_errors and
+        never silently read as "empty wallet".
+        """
         holdings = []
         by_mint = {}
+        self._wallet_errors = []
         for program_id in (TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID):
-            payload = self.rpc(
-                "getTokenAccountsByOwner",
-                [wallet_address, {"programId": program_id},
-                 {"encoding": "jsonParsed", "commitment": "finalized"}],
-            )
+            try:
+                payload = self.rpc(
+                    "getTokenAccountsByOwner",
+                    [wallet_address, {"programId": program_id},
+                     {"encoding": "jsonParsed", "commitment": "finalized"}],
+                )
+            except ApiError as exc:
+                self._wallet_errors.append(f"{program_id[:6]}… program: {exc}")
+                continue
             for entry in ((payload.get("result") or {}).get("value") or []):
                 if not isinstance(entry, dict):
                     continue
-                info = (((entry.get("data") or {}).get("parsed") or {}).get("info") or {})
+                # NOTE: getTokenAccountsByOwner nests the account under
+                # {"pubkey": ..., "account": {...}} — unlike getMultipleAccounts.
+                account = entry.get("account") if isinstance(entry.get("account"), dict) else entry
+                info = (((account.get("data") or {}).get("parsed") or {}).get("info") or {})
                 mint = info.get("mint")
                 amount = info.get("tokenAmount") or {}
                 if not mint:
@@ -434,6 +446,32 @@ class SolanaClient:
             pass
         holdings.sort(key=lambda h: h["ui_amount"] or 0, reverse=True)
         return holdings[:200]  # cap dust-attacked wallets; largest first
+
+    def classify_holder_addresses(self, accounts, supply_ui=None):
+        """Classify CoinGecko top_holders entries (addresses are wallets).
+
+        One getMultipleAccounts over the holder addresses -> their owning
+        programs -> wallet/staked/vault labels via classify_concentration.
+        Best-effort: any failure returns accounts unclassified.
+        """
+        if not accounts:
+            return accounts, None
+        try:
+            addrs = [a.get("address") for a in accounts[:20] if a.get("address")]
+            if not addrs:
+                return accounts, None
+            payload = self.rpc(
+                "getMultipleAccounts",
+                [addrs, {"encoding": "base64", "commitment": "finalized"}],
+            )
+            values = ((payload.get("result") or {}).get("value") or [])
+            if len(values) != len(addrs):
+                return accounts, None
+            programs = {addr: (entry or {}).get("owner") for entry, addr in zip(values, addrs)}
+            owners = {addr: addr for addr in addrs}
+            return classify_concentration(accounts, owners, programs, supply_ui)
+        except (ApiError, AttributeError, TypeError):
+            return accounts, None
 
     def signatures_paged(self, address, max_pages=2, limit=250):
         """Newest-first signatures, following `before` up to max_pages.
@@ -1547,14 +1585,15 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
                 holding["score"] = rep.get("score")
                 holding["band"] = rep.get("band")
                 holding["price_usd"] = snap.get("price_usd")
-            except ApiError as exc:
-                holding["error"] = str(exc)
+            except Exception as exc:  # one bad token must never kill the batch
+                holding["error"] = f"{type(exc).__name__}: {exc}"[:300]
             holding["evaluated"] = True
 
         with ThreadPoolExecutor(max_workers=min(4, len(targets))) as executor:
             list(executor.map(_evaluate, targets))
     return {"address": wallet_address, "holdings": holdings,
-            "evaluated_count": len(targets), "ranking": ranking}
+            "evaluated_count": len(targets), "ranking": ranking,
+            "errors": list(getattr(sol_client, "_wallet_errors", []) or [])}
 
 
 def build_report(query, cg_client, sol_client, days=7):
@@ -1714,7 +1753,10 @@ def build_report(query, cg_client, sol_client, days=7):
                         supply_raw=supply_raw, supply_ui=supply_ui,
                     )
                     if th_conc:
-                        return th_accounts[:10], th_conc, "CoinGecko Onchain top_holders API", notes
+                        enriched, wallet_stats = sol_client.classify_holder_addresses(th_accounts, supply_ui)
+                        if wallet_stats:
+                            th_conc.update(wallet_stats)
+                        return enriched[:10], th_conc, "CoinGecko Onchain top_holders API + owner classification", notes
                 except ApiError as exc:
                     notes.append(f"CoinGecko top_holders unavailable ({exc}); falling back to Solana RPC.")
             try:
@@ -1756,9 +1798,11 @@ def build_report(query, cg_client, sol_client, days=7):
             notes = []
             pools = []
             source = None
+            checked = False  # True only when a source actually responded
             if cg_client.api_key:
                 try:
                     pools = parse_pools(cg_client.onchain_pools("solana", mint_address), mint_address)
+                    checked = True
                     if pools:
                         source = "CoinGecko Onchain API (/onchain/networks/solana/tokens/{address}/pools)"
                 except ApiError as exc:
@@ -1766,11 +1810,12 @@ def build_report(query, cg_client, sol_client, days=7):
             if not pools:
                 try:
                     pools = GeckoTerminalClient().top_pools(mint_address, limit=10)
+                    checked = True
                     if pools:
                         source = "GeckoTerminal public API (CoinGecko) — no CoinGecko key used for pools"
                 except ApiError as exc:
                     notes.append(f"Pool data unavailable from both sources: {exc}")
-            return pools, source, notes
+            return pools, source, notes, checked
 
         def _task_gt_info():
             if not cg_client.api_key:
@@ -1826,9 +1871,9 @@ def build_report(query, cg_client, sol_client, days=7):
             report["metadata"] = metadata
             report["notes"].extend(metadata_notes)
             report["authority_details"] = fut_auth.result()
-            pools, pools_source, pools_notes = fut_pools.result()
+            pools, pools_source, pools_notes, pools_checked = fut_pools.result()
             report["notes"].extend(pools_notes)
-            report["pools_checked"] = True
+            report["pools_checked"] = pools_checked
             if pools:
                 report["pools"] = pools[:10]
                 report["pools_source"] = pools_source
@@ -1860,6 +1905,19 @@ def build_report(query, cg_client, sol_client, days=7):
     report["flags"] = flags
     report["score"] = score
     report["band"] = band
+    _sections = {
+        "market snapshot": bool((report.get("snapshot") or {}).get("price_usd")),
+        "price chart": bool((report.get("chart") or {}).get("points")),
+        "mint checks": bool(report.get("mint")),
+        "pools": bool(report.get("pools")),
+        "holders": bool(report.get("concentration")),
+        "metadata": report.get("metadata") is not None,
+    }
+    report["data_completeness"] = {
+        "sections_present": sum(1 for v in _sections.values() if v),
+        "sections_total": len(_sections),
+        "missing": [k for k, v in _sections.items() if not v],
+    }
     report["provenance"] = (
         list(getattr(cg_client, "provenance", []) or [])[_cg_prov_start:]
         + list(getattr(sol_client, "provenance", []) or [])[_sol_prov_start:]
@@ -1906,6 +1964,11 @@ def build_narrative(report):
             f"({report.get('pools_source') or 'pool source n/a'})."
         )
 
+    if total_reserve:
+        sentences.append(
+            f"Tracked pool liquidity totals ${total_reserve:,.0f} — a $500 order is "
+            f"~{500 / total_reserve * 100:.1f}% of it before fees/slippage."
+        )
     if mint.get("exists"):
         freeze = mint.get("freeze_authority")
         mint_auth = mint.get("mint_authority")
@@ -1974,8 +2037,9 @@ def build_compare(queries, cg_client, sol_client, days=7):
     def _one(q):
         try:
             return build_report(q, cg_client, sol_client, days=days)
-        except ApiError as exc:
-            return {"query": q, "error": str(exc), "snapshot": {}, "flags": [],
+        except Exception as exc:
+            return {"query": q, "error": f"{type(exc).__name__}: {exc}"[:300],
+                    "snapshot": {}, "flags": [],
                     "score": None, "band": "n/a", "mint": None, "chart": {}}
 
     with ThreadPoolExecutor(max_workers=min(4, max(1, len(queries)))) as executor:
@@ -2021,7 +2085,7 @@ def render_compare_markdown(reports):
     ]
     for rep in reports:
         if rep.get("error"):
-            lines.append(f"| {rep['query']} | ERROR | | | | | | {rep['error'][:80]} |")
+            lines.append(f"| {rep['query']} | ERROR | | | | | | {rep['error']} |")
             continue
         snap = rep.get("snapshot", {}) or {}
         mint = rep.get("mint") or {}
@@ -2052,6 +2116,8 @@ def render_compare_markdown(reports):
 def _fmt_usd(value, digits=2):
     if value is None:
         return "n/a"
+    if abs(value) < 0.01:
+        return "$" + f"{value:,.10f}".rstrip("0").rstrip(".")
     if abs(value) < 1:
         return f"${value:,.6f}"
     return f"${value:,.{digits}f}"
@@ -2228,6 +2294,14 @@ def render_markdown(report):
         "(high=25, medium=10, low=3, info=0; capped at 100).",
         "",
     ]
+    _comp = report.get("data_completeness") or {}
+    if _comp:
+        lines.append(
+            f"Data completeness: {_comp.get('sections_present')}/{_comp.get('sections_total')} sections present"
+            + (f" (missing: {', '.join(_comp.get('missing') or [])} — score may be understated)"
+               if _comp.get("missing") else " — complete")
+        )
+        lines.append("")
     for flag in report.get("flags", []):
         lines.append(f"- **[{flag['level']}] {flag['title']}** — {flag['detail']}")
     lines.append("")

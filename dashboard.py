@@ -25,6 +25,8 @@ def _fmt_usd(value, digits=2):
         value = float(value)
     except (TypeError, ValueError):
         return "n/a"
+    if abs(value) < 0.01:
+        return "$" + f"{value:,.10f}".rstrip("0").rstrip(".")
     if abs(value) < 1:
         return f"${value:,.6f}"
     return f"${value:,.{digits}f}"
@@ -267,7 +269,7 @@ def sample_report():
             "homepage": "https://jup.ag", "twitter": "JupiterExchange", "github": None,
             "dev_commits_last_4_weeks": 57, "genesis_date": "2024-01-31", "image_url": None,
         },
-        "chart": {"points": 169, "first_usd": 0.213, "last_usd": 0.202, "change_pct": -5.2,
+        "chart": {"points": 12, "first_usd": 0.213, "last_usd": 0.202, "change_pct": -5.2,
                   "high_usd": 0.214, "low_usd": 0.187, "range_pct": 12.9, "daily_return_stdev_pct": 0.88,
                   "series": [[1734000000000 + i * 86400000, v] for i, v in enumerate(
                       [0.213, 0.205, 0.19, 0.198, 0.207, 0.201, 0.195, 0.202, 0.21, 0.204, 0.199, 0.202])]},
@@ -463,7 +465,9 @@ def render_dashboard(report):
             f"<h3>Holder concentration (token accounts)</h3>"
             f"<p>top1 {esc(conc.get('top1_pct'))}% · top5 {esc(conc.get('top5_pct'))}% · "
             f"top10 {esc(conc.get('top10_pct'))}% · top20 {esc(conc.get('top20_pct'))}% "
-            "<span class='muted'>(accounts incl. pool vaults/CEX wallets, not unique holders)</span></p>"
+            + (f"· <b>wallet-classified top10 {esc(conc.get('wallet_top10_pct'))}%</b> "
+               if conc.get("wallet_top10_pct") is not None else "")
+            + "<span class='muted'>(accounts incl. pool vaults/CEX wallets, not unique holders)</span></p>"
             f"<div class='scroll-x'><table><thead><tr><th>#</th><th>Token account</th><th>UI amount</th><th>Share</th><th>Class</th></tr></thead><tbody>{rows}</tbody></table></div>"
         )
     creator = report.get("creator") or {}
@@ -521,6 +525,15 @@ def render_dashboard(report):
         )
     else:
         prov_html = ""
+    _comp = report.get("data_completeness") or {}
+    completeness_html = ""
+    if _comp:
+        _missing = ", ".join(_comp.get("missing") or [])
+        completeness_html = (
+            f"<p class='muted'>Data completeness: <b>{esc(_comp.get('sections_present'))}/{esc(_comp.get('sections_total'))}</b> sections"
+            + (f" (missing: {esc(_missing)} — score may be understated)" if _missing else " — complete")
+            + "</p>"
+        )
     notes_html = "".join(f"<li>{esc(n)}</li>" for n in report.get("notes", []))
     days = report.get("days", 7)
     sparkline = svg_sparkline(chart.get("series"))
@@ -618,6 +631,10 @@ def render_dashboard(report):
 <input name="address" size="28" placeholder="Wallet address" aria-label="Wallet address" required>
 <button type="submit">Wallet check</button>
 </form>
+<form class="search-form" method="GET" action="/compare">
+<input name="q" size="26" placeholder="Compare: bonk, jup" aria-label="Compare tokens">
+<button type="submit">Compare</button>
+</form>
 </header>
 {sample_banner}
 
@@ -625,7 +642,7 @@ def render_dashboard(report):
 <div>
 <div class="hero-head">{avatar_html}<div>
 <h1>{esc(title)}</h1>
-<div class="muted">Solana token due-diligence · <a href="/report?q=jupiter-exchange-solana&amp;days=7">JUP</a> · <a href="/report?q=solana&amp;days=7">SOL</a> · <a href="/report?q=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN&amp;days=7">JUP by mint</a></div>
+<div class="muted">Solana token due-diligence · <a href="/report?q=jupiter-exchange-solana&amp;days=7">JUP</a> · <a href="/report?q=solana&amp;days=7">SOL</a> · <a href="/report?q=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN&amp;days=7">JUP by mint</a> · <a href="/report?q=jupiter-exchange-solana&amp;quoted_price=0.24&amp;trade_usd=1000">Price-guard demo</a> · <a href="/report?demo=1">Offline demo</a></div>
 </div></div>
 <div class="price-big">{_fmt_usd(snap.get('price_usd'))} <span class="pill {move_class}">{move_text} 24h</span></div>
 {links_html}{trending_html}
@@ -662,7 +679,7 @@ def render_dashboard(report):
 {blink_html}
 {comps_html}
 
-<section class="card"><h2>Sources &amp; notes</h2><ul>{sources_html}</ul>
+<section class="card"><h2>Sources &amp; notes</h2><ul>{sources_html}</ul>{completeness_html}
 {("<ul>" + notes_html + "</ul>") if notes_html else ""}
 {prov_html}
 <p>Market data via <a href="https://www.coingecko.com/en/api">CoinGecko API</a>.
@@ -703,7 +720,7 @@ def render_wallet_dashboard(wallet_report):
 <header class="topbar"><div class="brand"><span class="mark">✓</span><span>TOKEN <span class="grad">DUE-DILIGENCE</span></span></div>
 <a href="/">← Token check</a></header>
 <section class="card"><h2>Wallet holdings risk check</h2>
-<p class="muted">Wallet <code>{esc(wallet_report.get('address'))}</code> · {esc(wallet_report.get('evaluated_count'))} of {len(holdings)} holdings fully evaluated (ranked by {esc(wallet_report.get('ranking') or 'ui_amount')}) · read-only, nothing signed</p>
+<p class="muted">Wallet <code>{esc(wallet_report.get('address'))}</code> · {esc(wallet_report.get('evaluated_count'))} of {len(holdings)} holdings fully evaluated (ranked by {esc(wallet_report.get('ranking') or 'ui_amount')}) · read-only, nothing signed{(" · ⚠ RPC errors (holdings may be incomplete): " + esc("; ".join(wallet_report.get('errors') or []))) if wallet_report.get('errors') else ""}</p>
 <div class="scroll-x"><table><thead><tr><th>Token</th><th>UI amount</th><th>Price</th><th>Risk</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>
 <p class="muted">Market data via <a href="https://www.coingecko.com/en/api">CoinGecko API</a> · Solana checks via public JSON-RPC · Research tool only — not financial advice.</p></section>
 </main>
