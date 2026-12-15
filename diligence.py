@@ -161,7 +161,6 @@ class CoingeckoClient:
         try:
             data = http_json(url, headers=self._headers(), timeout=timeout, retries=retries)
         except ApiError:
-            self._log_provenance("coingecko", path, False)
             # Stale-on-error: expired cache (<24h) beats no data at all
             # (labelled via provenance + _stale_hits note with age upstream).
             if self.cache_dir:
@@ -176,6 +175,7 @@ class CoingeckoClient:
                         return stale
                 except (OSError, ValueError):
                     pass
+            self._log_provenance("coingecko", path, False)
             raise
         self._log_provenance("coingecko", path, False)
         if self.cache_dir and self.cache_ttl > 0:
@@ -1301,11 +1301,11 @@ def risk_flags(snapshot, mint_info, stats, pools=None, total_pool_reserve_usd=No
         drawdown = (ath - price) / ath * 100
         if drawdown >= 90:
             add("medium", f"{drawdown:.0f}% below all-time high",
-                f"ATH ${ath:,.4f} ({snapshot.get('ath_date') or 'date n/a'}) vs now ${price:,.4f}.",
+                f"ATH {_fmt_usd(ath)} ({snapshot.get('ath_date') or 'date n/a'}) vs now ${price:,.4f}.",
                 points=12 if drawdown >= 95 else 10)
         elif drawdown >= 70:
             add("low", f"{drawdown:.0f}% below all-time high",
-                f"ATH ${ath:,.4f} vs now ${price:,.4f}.",
+                f"ATH {_fmt_usd(ath)} vs now ${price:,.4f}.",
                 points=7 if drawdown >= 80 else 4)
 
     change24 = snapshot.get("change_24h_pct")
@@ -2590,7 +2590,7 @@ def build_report(query, cg_client, sol_client, days=7):
                             "change_24h_pct": r.get("price_change_percentage_24h"),
                         }
                         for r in rows
-                        if isinstance(r, dict)
+                        if isinstance(r, dict) and r.get("id") != coin_id
                     ]
                     if report["comparables"]:
                         report["notes"].append(f"Comparables from CoinGecko category '{slug}'.")
@@ -2667,6 +2667,17 @@ def build_report(query, cg_client, sol_client, days=7):
             "No Solana mint found in CoinGecko platform data (native/other-chain asset); "
             "Solana mint checks skipped."
         )
+
+    # Backfill name/symbol for mint-only reports from Token-2022 metadata.
+    if mint_address and not snapshot.get("name"):
+        for _ext in ((report.get("mint") or {}).get("extensions") or []):
+            if _ext.get("name") == "tokenMetadata":
+                _state = _ext.get("state") or {}
+                if _state.get("name"):
+                    snapshot["name"] = _state["name"]
+                if _state.get("symbol"):
+                    snapshot["symbol"] = str(_state["symbol"]).upper()
+                break
 
     # Deep checks + pools run CONCURRENTLY (independent RPC/API calls):
     # one slow upstream must never serially stall the whole report.
@@ -3093,7 +3104,7 @@ def build_narrative(report):
     price, ath = snap.get("price_usd"), snap.get("ath_usd")
     if price and ath and ath > 0:
         drawdown = (ath - price) / ath * 100
-        sentences.append(f"The price sits {drawdown:.0f}% below its all-time high of ${ath:,.4f}.")
+        sentences.append(f"The price sits {drawdown:.0f}% below its all-time high of {_fmt_usd(ath)}.")
 
     creator = report.get("creator") or {}
     if creator.get("known") and creator.get("creation_block_time"):
@@ -3217,6 +3228,18 @@ def render_compare_markdown(reports):
 # Rendering
 # --------------------------------------------------------------------------
 
+def _fmt_val(v):
+    """Compact repr-safe formatting for raw upstream state values."""
+    if v is None:
+        return "none"
+    if isinstance(v, bool):
+        return str(v).lower()
+    if isinstance(v, (list, dict)):
+        return f"[{len(v)} items]" if v else "none"
+    s = str(v)
+    return s if len(s) <= 44 else s[:41] + "…"
+
+
 def _fmt_usd(value, digits=2):
     if value is None:
         return "n/a"
@@ -3318,7 +3341,10 @@ def render_markdown(report):
             lines.append("- Token-2022 extensions:")
             for ext in exts:
                 state = ext.get("state") or {}
-                detail = ", ".join(f"{k}={v}" for k, v in list(state.items())[:3]) or "enabled"
+                detail = ", ".join(
+                    f"{k}={_fmt_val(v)}" for k, v in list(state.items())
+                    if v not in (None, [], {})
+                ) or "enabled"
                 lines.append(f"  - **{ext.get('name')}**: {detail}")
         else:
             lines.append("- Token-2022 extensions: none (classic SPL mint)")

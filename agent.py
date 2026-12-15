@@ -34,6 +34,7 @@ from diligence import (
     build_wallet_report,
     evaluate_alerts,
     evaluate_price_guard,
+    b58decode,
     http_json,
     investigate,
     ai_investigate,
@@ -48,7 +49,7 @@ def load_dotenv(path=".env"):
     """Tiny .env loader (KEY=VALUE per line) so no packages are needed."""
     if not os.path.isfile(path):
         return
-    with open(path, encoding="utf-8") as fh:
+    with open(path, encoding="utf-8-sig") as fh:
         for line in fh:
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
@@ -97,7 +98,7 @@ def run_watch(query, cg, sol, *, days, interval, max_checks, log_path="watch-eve
                     _post_webhook(webhook_url, query, alerts)
                 except Exception as exc:
                     print(f"[watch] webhook failed: {exc}", file=sys.stderr, flush=True)
-            with open(log_path, "a", encoding="utf-8") as fh:
+            with open(log_path, "a", encoding="utf-8-sig") as fh:
                 fh.write(json.dumps({"ts": _now(), "query": query, "checks": checks,
                                      "alerts": alerts, "score": report.get("score"),
                                      "band": report.get("band"),
@@ -183,6 +184,14 @@ def main(argv=None):
 
     if args.tx:
         try:
+            _sig_ok = len(b58decode(args.tx.strip())) == 64
+        except Exception:
+            _sig_ok = False
+        if not _sig_ok:
+            print("error: That doesn't look like a Solana transaction signature "
+                  "(expected an ~88-char base58 signature).", file=sys.stderr)
+            return 2
+        try:
             _tx = sol.rpc(
                 "getTransaction",
                 [args.tx, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 1}],
@@ -207,10 +216,10 @@ def main(argv=None):
         _text = "\n".join(_lines) + "\n"
         print(_text)
         if args.out:
-            with open(args.out, "w", encoding="utf-8") as fh:
+            with open(args.out, "w", encoding="utf-8-sig") as fh:
                 fh.write(_text)
         if args.json_out:
-            with open(args.json_out, "w", encoding="utf-8") as fh:
+            with open(args.json_out, "w", encoding="utf-8-sig") as fh:
                 json.dump(_s, fh, indent=2, default=str)
         return 0
 
@@ -254,14 +263,19 @@ def main(argv=None):
             payload = build_report(args.query[0], cg, sol, days=args.days)
             text = render_markdown(payload)
     except ApiError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        print("hint: CoinGecko public limits are strict; set a free key via "
-              "COINGECKO_API_KEY (see .env.example) and wait/retry.", file=sys.stderr)
+        if "no exact" in str(exc) or "404" in str(exc):
+            _qname = args.query[0] if args.query else "?"
+            print(f"error: No token matched '{_qname}'. Check the spelling or paste the mint address.",
+                  file=sys.stderr)
+        else:
+            print(f"error: {exc}", file=sys.stderr)
+            print("hint: CoinGecko public limits are strict; set a free key via "
+                  "COINGECKO_API_KEY (see .env.example) and wait/retry.", file=sys.stderr)
         if args.out and not args.compare and not args.wallet and not args.sample and args.query:
             try:
                 # Distinct error path: never clobber a previous good memo/example.
                 err_path = args.out[:-3] + ".error.md" if args.out.endswith(".md") else args.out + ".error.md"
-                with open(err_path, "w", encoding="utf-8") as fh:
+                with open(err_path, "w", encoding="utf-8-sig") as fh:
                     fh.write(f"# Lookup failed — {args.query[0]}\n\n{exc}\n\n"
                              "Hint: public API limits are strict. Wait a minute and retry, set a free "
                              "COINGECKO_API_KEY in .env, or run `python agent.py --sample` for the offline demo.\n")
@@ -295,17 +309,17 @@ def main(argv=None):
 
     print(text)
     if args.out:
-        with open(args.out, "w", encoding="utf-8") as fh:
+        with open(args.out, "w", encoding="utf-8-sig") as fh:
             fh.write(text)
         print(f"[wrote {args.out}]", file=sys.stderr)
     if args.json_out:
-        with open(args.json_out, "w", encoding="utf-8") as fh:
+        with open(args.json_out, "w", encoding="utf-8-sig") as fh:
             json.dump(payload, fh, indent=2, default=str)
         print(f"[wrote {args.json_out}]", file=sys.stderr)
     if args.html_out and not args.compare:
         from dashboard import render_dashboard
 
-        with open(args.html_out, "w", encoding="utf-8") as fh:
+        with open(args.html_out, "w", encoding="utf-8-sig") as fh:
             fh.write(render_dashboard(payload))
         print(f"[wrote {args.html_out}]", file=sys.stderr)
     return 0

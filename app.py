@@ -16,6 +16,7 @@ Optional COINGECKO_TIER=pro routes to pro-api with the Pro key header.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import html as html_mod
 import json
@@ -174,6 +175,7 @@ def _scan_rows(sol_client):
 def make_handler(cg_client, sol_client, public_base=None):
     trending_cache = {"at": 0, "items": []}
     wallet_cache = {}
+    report_cache = {}
 
     def _fresh_clients():
         # Per-request clients: provenance logs stay per-report (no cross-request
@@ -211,7 +213,7 @@ def make_handler(cg_client, sol_client, public_base=None):
         def do_OPTIONS(self):
             self._send(b"", "text/plain", status=204, extra_headers=ACTIONS_HEADERS)
 
-        def _error_page(self, query, exc, status=502):
+        def _error_page(self, query, exc, status=502, form_action="/report", input_name="q", placeholder="Token name, ticker, or mint"):
             msg = html_mod.escape(str(exc))
             q = html_mod.escape(query or "")
             self._send(f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Lookup failed</title>
@@ -221,7 +223,7 @@ input{{padding:10px 14px;border-radius:999px;border:1px solid rgba(255,255,255,.
 button{{padding:10px 16px;border-radius:999px;border:0;background:linear-gradient(135deg,#e11d48,#fb7185);color:#fff;font-weight:800;cursor:pointer}}
 a{{color:#7dd3fc}}</style></head><body><div class="card">
 <h1>Lookup failed for {q}</h1><p>{msg}</p>
-<form method="GET" action="/report"><input name="q" value="{q}" size="30" aria-label="Token"> <button type="submit">Try again</button></form>
+<form method="GET" action="{html_mod.escape(form_action)}"><input name="{html_mod.escape(input_name)}" value="{q}" size="30" placeholder="{html_mod.escape(placeholder)}" aria-label="Token"> <button type="submit">Try again</button></form>
 <p><a href="/?demo=1">Open offline SAMPLE demo</a> · <a href="/">Home</a></p>
 <p style="color:#8b95a7">Public API limits are strict — a free COINGECKO_API_KEY in .env (Demo tier) raises them. A rate-limit error never substitutes a different token.</p>
 </div></body></html>""", status=status)
@@ -242,8 +244,14 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                         + (report.get("notes") or [])
                     )
             else:
-                _cg2, _sol2 = _fresh_clients()
-                report = build_report(query, _cg2, _sol2, days=days)
+                _ckey = (query, days)
+                _hit = report_cache.get(_ckey)
+                if _hit and time.time() - _hit[0] < 300:
+                    report = copy.deepcopy(_hit[1])
+                else:
+                    _cg2, _sol2 = _fresh_clients()
+                    report = build_report(query, _cg2, _sol2, days=days)
+                    report_cache[_ckey] = (time.time(), copy.deepcopy(report))
             report["public_base"] = base
             quoted = (qs.get("quoted_price") or [None])[0]
             trade = (qs.get("trade_usd") or [None])[0]
@@ -320,10 +328,10 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                         [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 1}],
                     ).get("result")
                 except ApiError as exc:
-                    self._error_page(sig, exc)
+                    self._error_page(sig, exc, form_action="/tx", input_name="signature", placeholder="Transaction signature")
                     return
                 if not _tx:
-                    self._error_page(sig, "transaction not found", status=404)
+                    self._error_page(sig, "transaction not found", status=404, form_action="/tx", input_name="signature", placeholder="Transaction signature")
                     return
                 _s = summarize_transaction(_tx)
                 _trows = "".join(
@@ -356,10 +364,10 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 raw_q = (qs.get("q") or [""])[0]
                 queries = [q.strip() for q in raw_q.split(",") if q.strip()]
                 if len(queries) > 10:
-                    self._error_page("compare", "Compare accepts at most 10 tokens", status=400)
+                    self._error_page("compare", "Compare accepts at most 10 tokens", status=400, form_action="/compare", placeholder="bonk, jup")
                     return
                 if len(queries) < 2:
-                    self._error_page("compare", "Compare needs ?q=token1,token2 (comma-separated)", status=400)
+                    self._error_page("compare", "Compare needs ?q=token1,token2 (comma-separated)", status=400, form_action="/compare", placeholder="bonk, jup")
                     return
                 try:
                     days_c = min(max(int((qs.get("days") or ["7"])[0]), 1), 90)
@@ -438,10 +446,10 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
             if path == "/wallet":
                 address = (qs.get("address") or [""])[0].strip()
                 if not address:
-                    self._error_page("wallet", "Missing ?address= wallet pubkey", status=400)
+                    self._error_page("wallet", "Missing ?address= wallet pubkey", status=400, form_action="/wallet", input_name="address", placeholder="Wallet address")
                     return
                 if not looks_like_mint(address):
-                    self._error_page("wallet", "Invalid wallet address (expected base58 pubkey)", status=400)
+                    self._error_page("wallet", "Invalid wallet address (expected base58 pubkey)", status=400, form_action="/wallet", input_name="address", placeholder="Wallet address")
                     return
                 _cached_w = wallet_cache.get(address)
                 if _cached_w and time.time() - _cached_w[0] < 60:
@@ -459,7 +467,7 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 return
             if path == "/scan":
                 _cg2, _sol2 = _fresh_clients()
-                if _SCAN_CACHE["at"] and time.time() - _SCAN_CACHE["at"] < 60:
+                if _SCAN_CACHE["at"] and time.time() - _SCAN_CACHE["at"] < (60 if _SCAN_CACHE["rows"] else 15) and not (qs.get("refresh") or [""])[0]:
                     _rows = _SCAN_CACHE["rows"]  # includes negative (empty) results: no refetch storm
                 else:
                     _rows = _scan_rows(_sol2)
@@ -476,15 +484,22 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                     "<p><a href='/'>← Token check</a></p>"
                     "<section class='card'><h2>Trending + new Solana pools — authority quick-check</h2>"
                     "<table><thead><tr><th>Pool</th><th>Reserves</th><th>24h volume</th><th>Age</th><th>Mint authorities</th></tr></thead>"
-                    f"<tbody>{_rows or '<tr><td colspan=5>Pool feeds unavailable right now (rate limit) — try again shortly.</td></tr>'}</tbody></table>"
+                    f"<tbody>{_rows or '<tr><td colspan=5>Pool feeds unavailable right now — <a href="/scan?refresh=1">retry now</a>.</td></tr>'}</tbody></table>"
                     "<p>Data by GeckoTerminal/CoinGecko · authorities via Solana RPC · click a pool for the full report.</p>"
                     "</section></main></body></html>"
                 )
                 return
             if path in ("/", "/report"):
+                if "q" in qs and not (qs.get("q") or [""])[0].strip():
+                    self._error_page("", "Type a token name, ticker, or mint address, then Run check.", status=400)
+                    return
                 try:
                     query, days, report = self._report_for(qs)
                 except ApiError as exc:
+                    if "no exact" in str(exc) or "404" in str(exc):
+                        _raw_q = (qs.get("q") or [""])[0]
+                        self._error_page(_raw_q, f"No token matched '{_raw_q}'. Check the spelling or paste the mint address.", status=404)
+                        return
                     qval = (qs.get("q") or [""])[0].strip().lower()
                     if qval in ("", "jupiter-exchange-solana", "jup"):
                         # Judge-proof fallback: labelled SAMPLE instead of a dead 502.

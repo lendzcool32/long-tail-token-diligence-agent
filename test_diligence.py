@@ -1275,6 +1275,28 @@ class TestAiSupport(unittest.TestCase):
             self.assertEqual(applied, {"ANTHROPIC_API_KEY": "newkey123", "OPENAI_API_KEY": "opk"})
 
 
+class TestBugHunterFixes(unittest.TestCase):
+    def test_ticker_alias_resolves_without_search(self):
+        class FakeCG:
+            def coin(self, cid):
+                if cid == "jupiter-exchange-solana":
+                    return {"id": cid, "name": "Jupiter"}
+                raise ApiError("HTTP 404: coin not found")
+
+            def search(self, q):
+                raise AssertionError("search must not be called for aliased tickers")
+
+        cid, _detail = resolve_coin(FakeCG(), "jup")
+        self.assertEqual(cid, "jupiter-exchange-solana")
+
+    def test_fmt_val_rendering(self):
+        self.assertEqual(diligence._fmt_val(None), "none")
+        self.assertEqual(diligence._fmt_val(True), "true")
+        self.assertEqual(diligence._fmt_val([]), "none")
+        self.assertEqual(diligence._fmt_val([1, 2]), "[2 items]")
+        self.assertEqual(diligence._fmt_val("x" * 100), "x" * 41 + "…")
+
+
 class TestWalletHoldings(unittest.TestCase):
     def test_sums_duplicate_mint_accounts(self):
         class FakeWalletSolana(SolanaClient):

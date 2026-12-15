@@ -142,6 +142,17 @@ def svg_risk_gauge(score, band):
     )
 
 
+def _fmt_val(v):
+    if v is None:
+        return "none"
+    if isinstance(v, bool):
+        return str(v).lower()
+    if isinstance(v, (list, dict)):
+        return f"[{len(v)} items]" if v else "none"
+    s = str(v)
+    return s if len(s) <= 44 else s[:41] + "…"
+
+
 def _pill(text, css_class):
     return f"<span class='pill {css_class}'>{esc(text)}</span>"
 
@@ -610,7 +621,9 @@ def render_dashboard(report):
         deep_parts.append(f"<p>Token program: <code>{esc(mint.get('token_program'))}</code></p>")
     if exts:
         items = "".join(
-            f"<li><b>{esc(e.get('name'))}</b>: {esc(', '.join(f'{k}={v}' for k, v in list((e.get('state') or {}).items())[:3]) or 'enabled')}</li>"
+            f"<li><b>{esc(e.get('name'))}</b>: {esc(', '.join(
+                f'{k}={_fmt_val(v)}' for k, v in list((e.get('state') or {}).items())
+                if v not in (None, [], {})) or 'enabled')}</li>"
             for e in exts
         )
         deep_parts.append(f"<h3>Token-2022 extensions</h3><ul class='narrative'>{items}</ul>")
@@ -1024,7 +1037,7 @@ def render_wallet_dashboard(wallet_report):
 <header class="topbar"><div class="brand"><span class="mark">✓</span><span>TOKEN <span class="grad">DUE-DILIGENCE</span></span></div>
 <a href="/">← Token check</a> · <a href="/scan">Scan trending</a> · <a href="/report?demo=1">Offline demo</a></header>
 <section class="card"><h2>Wallet holdings risk check</h2>
-<p class="muted">Wallet <code>{esc(wallet_report.get('address'))}</code> · {esc(wallet_report.get('evaluated_count'))} of {esc(wallet_report.get('holdings_total') or len(holdings))} holdings fully evaluated (ranked by {esc(wallet_report.get('ranking') or 'ui_amount')}){(' · showing first 100 of ' + esc(wallet_report.get('holdings_total'))) if wallet_report.get('truncated') else ''} · read-only, nothing signed{(" · ⚠ RPC errors (holdings may be incomplete): " + esc("; ".join(wallet_report.get('errors') or []))) if wallet_report.get('errors') else ""}</p>
+<p class="muted">Wallet <code>{esc(wallet_report.get('address'))}</code> · {esc(wallet_report.get('evaluated_count'))} of {esc(wallet_report.get('holdings_total') or len(holdings))} holdings fully evaluated (majors pinned first, then ranked by {esc(wallet_report.get('ranking') or 'ui_amount')}){(' · showing first 100 of ' + esc(wallet_report.get('holdings_total'))) if wallet_report.get('truncated') else ''} · read-only, nothing signed{(" · ⚠ RPC errors (holdings may be incomplete): " + esc("; ".join(wallet_report.get('errors') or []))) if wallet_report.get('errors') else ""}</p>
 <div class="scroll-x"><table><thead><tr><th>Token</th><th>UI amount</th><th>Price</th><th>Risk</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>
 <p class="muted">Market data via <a href="https://www.coingecko.com/en/api">CoinGecko API</a> · Solana checks via public JSON-RPC · Research tool only — not financial advice.</p></section>
 </main>
