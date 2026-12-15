@@ -1075,13 +1075,31 @@ def slugify(text):
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", (text or "").lower())).strip("-")
 
 
+_TICKER_ALIASES = {
+    "JUP": "jupiter-exchange-solana", "BONK": "bonk", "SOL": "solana",
+    "USDC": "usd-coin", "USDT": "tether", "WIF": "dogwifcoin",
+    "PYTH": "pyth-network", "RAY": "raydium", "ORCA": "orca",
+    "LINK": "chainlink", "ETH": "ethereum", "BTC": "bitcoin",
+}
+
+
 def resolve_coin(client, query):
     """Return (coin_id, detail_dict). Raises ApiError if unresolvable.
 
     Only a 404 falls through to search; rate-limit/server errors propagate
     (silently substituting a search result can return the WRONG token).
     Search results are accepted only on exact id/symbol/name match.
+    Well-known tickers resolve via a static alias map first (cache-friendly,
+    no search call needed under rate limits).
     """
+    _alias = _TICKER_ALIASES.get(str(query).strip().upper())
+    if _alias and _alias != query:
+        try:
+            _detail = client.coin(_alias)
+            if isinstance(_detail, dict) and _detail.get("id"):
+                return _detail["id"], _detail
+        except ApiError:
+            pass
     try:
         detail = client.coin(query)
         if isinstance(detail, dict) and detail.get("id"):
@@ -2309,12 +2327,12 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
     _ranked = [h for h in holdings if (h.get("ui_amount") or 0) > 0]
     # Majors-first guarantee: native SOL + USDC are always evaluated when
     # present, even if dust tokens outrank them by raw units/USD estimate.
-    _majors = [h for h in _ranked if h.get("mint") in (SOL_MINT, USDC_MINT)]
-    _majors.sort(key=lambda h: (SOL_MINT, USDC_MINT).index(h["mint"]))
-    _rest = [h for h in _ranked if h.get("mint") not in (SOL_MINT, USDC_MINT)]
+    _major_mints = (SOL_MINT, USDC_MINT, USDT_MINT,
+                    "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN")
+    _majors = [h for h in _ranked if h.get("mint") in _major_mints]
+    _majors.sort(key=lambda h: _major_mints.index(h["mint"]))
+    _rest = [h for h in _ranked if h.get("mint") not in _major_mints]
     targets = (_majors + _rest)[:max(0, min(max_full, 10))]
-    if not prices:
-        targets = targets[:2]  # CG down: evaluate majors only, don't burn minutes on quota retries
     if targets:
         from concurrent.futures import ThreadPoolExecutor
 
@@ -2537,7 +2555,7 @@ def build_report(query, cg_client, sol_client, days=7):
                 from concurrent.futures import ThreadPoolExecutor as _TPE
 
                 wallet_accts = [a for a in (enriched or [])
-                                if a.get("classification") == "wallet" and a.get("owner")][:10]
+                                if a.get("classification") == "wallet" and a.get("owner")][:6]
                 if wallet_accts:
                     def _funder_for(acct):
                         owner = acct["owner"]

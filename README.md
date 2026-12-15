@@ -189,9 +189,13 @@ title sequence — play it, then cut to the terminal).
 Demo video link (≤3 min, anyone-with-link):
 <!-- TODO(submitter): paste YouTube/Loom/X link here before submitting. -->
 
-Screenshots for judges who won't watch: run the dashboard, capture the JUP
-report (score/chart/narrative/pools/mint sections) and drop 2–4 images here:
-<!-- TODO(submitter): add screenshots/GIFs here before submitting. -->
+Screenshots (live dashboard on this repo's latest code):
+
+![Dashboard hero: risk gauge, plain-English take, KPIs and sparkline](screenshots/1-dashboard.png)
+
+![Deep checks: creator fingerprint, Metaplex metadata, sell simulation, scam patterns, timeline](screenshots/2-deep.png)
+
+![Pools, sources, data completeness and per-call provenance](screenshots/3-pools.png)
 
 Live examples captured from real runs: [`example-jupiter-memo.md`](example-jupiter-memo.md) ·
 [`example-compare.md`](example-compare.md) ·

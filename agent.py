@@ -224,8 +224,9 @@ def main(argv=None):
         if args.wallet:
             payload = build_wallet_report(args.wallet, cg, sol)
             _lines = [f"# Wallet check — {args.wallet}", "",
-                      f"{len(payload.get('holdings') or [])} holdings · "
-                      f"{payload.get('evaluated_count')} fully evaluated (ranked by {payload.get('ranking') or 'ui_amount'})", "",
+                      f"{payload.get('holdings_total') or len(payload.get('holdings') or [])} holdings · "
+                      f"{payload.get('evaluated_count')} fully evaluated (ranked by {payload.get('ranking') or 'ui_amount'})"
+                      + (f" · showing top {len(payload.get('holdings') or [])}" if payload.get("truncated") else "") + ",", "",
                       "| Token | UI amount | Price | Risk |", "|---|---:|---:|---|"]
             for _h in payload.get("holdings") or []:
                 _label = _h.get("symbol") or _h.get("name") or _h.get("mint")
