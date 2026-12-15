@@ -1,0 +1,73 @@
+"""Offline tests for the HTML dashboard renderer. Run: python -m unittest -v"""
+
+import unittest
+
+from dashboard import render_dashboard, svg_price_chart
+
+
+def fixture_report(**over):
+    rep = {
+        "query": "jupiter-exchange-solana",
+        "days": 7,
+        "snapshot": {"name": "Jupiter", "symbol": "JUP", "price_usd": 0.20,
+                     "market_cap_usd": 670_000_000, "change_24h_pct": -0.2,
+                     "coingecko_id": "jupiter-exchange-solana"},
+        "chart": {"change_pct": -5.0, "series": [[1, 0.21], [2, 0.19], [3, 0.20]]},
+        "mint": {"exists": True, "ui_supply": 6_861_485_326.0, "decimals": 6,
+                 "mint_authority": None, "freeze_authority": None, "owner_program": "Tokenkeg"},
+        "pools": [{"name": "JUP / SOL", "dex": "meteora", "reserve_usd": 1_377_736.0,
+                   "volume24h_usd": 250_000.0, "price_usd": 0.2015, "is_base": True}],
+        "pools_source": "test source",
+        "total_pool_reserve_usd": 1_377_736.0,
+        "comparables": [{"name": "BNB", "symbol": "BNB", "change_24h_pct": -0.55}],
+        "narrative": ["Jupiter is tracking its category average over 24h."],
+        "flags": [{"level": "low", "title": "90% below all-time high", "detail": "ATH $2.00 vs now $0.20"}],
+        "score": 3, "band": "Low",
+        "notes": [], "onchain_note": None,
+        "sources": ["https://www.coingecko.com/en/coins/jupiter-exchange-solana"],
+    }
+    rep.update(over)
+    return rep
+
+
+class TestDashboard(unittest.TestCase):
+    def test_renders_score_chart_pools_and_attribution(self):
+        html_doc = render_dashboard(fixture_report())
+        self.assertIn("Jupiter (JUP)", html_doc)
+        self.assertIn("<polyline", html_doc)  # SVG chart present
+        self.assertIn("JUP / SOL", html_doc)
+        self.assertIn("meteora", html_doc)
+        self.assertIn("Market data via", html_doc)
+        self.assertIn("coingecko.com/en/api", html_doc)
+        self.assertIn("not financial advice", html_doc)
+        self.assertIn(">3</span>/100", html_doc)
+
+    def test_escapes_malicious_token_name(self):
+        rep = fixture_report()
+        rep["snapshot"] = dict(rep["snapshot"], name="<script>alert(1)</script>", symbol="<x>")
+        out = render_dashboard(rep)
+        self.assertNotIn("<script>alert(1)</script>", out)
+        self.assertIn("&lt;script&gt;", out)
+
+    def test_deep_checks_card(self):
+        rep = fixture_report()
+        rep["mint"] = dict(rep["mint"], token_program="TokenzQd111",
+                           extensions=[{"name": "permanentDelegate", "state": {"delegate": "Auth111"}}])
+        rep["concentration"] = {"top1_pct": 5.0, "top5_pct": 20.0, "top10_pct": 30.0, "top20_pct": 40.0}
+        rep["largest_accounts"] = [{"address": "Acct111", "ui_amount": 1000.0}]
+        rep["creator"] = {"known": True, "deployer": "Deployer111", "deployer_tx_count_observed": 42, "capped": False}
+        rep["metadata"] = {"exists": True, "pda": "PDA111", "is_mutable": True, "update_authority": "Upd111"}
+        out = render_dashboard(rep)
+        self.assertIn("Deep checks", out)
+        self.assertIn("permanentDelegate", out)
+        self.assertIn("Holder concentration", out)
+        self.assertIn("Creator fingerprint", out)
+        self.assertIn("Metaplex metadata", out)
+
+    def test_svg_chart_needs_two_points(self):
+        self.assertIn("No chart series", svg_price_chart([[1, 1.0]]))
+        self.assertIn("<polyline", svg_price_chart([[1, 1.0], [2, 2.0], [3, 1.5]]))
+
+
+if __name__ == "__main__":
+    unittest.main()

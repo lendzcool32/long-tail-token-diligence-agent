@@ -1,0 +1,7 @@
+.env
+__pycache__/
+*.pyc
+memo.md
+.cache/
+watch-events.jsonl
+*.blend1

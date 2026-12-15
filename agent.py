@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""CLI entry point: Solana token due-diligence agent.
+
+Usage:
+    python agent.py solana
+    python agent.py jupiter-exchange-solana
+    python agent.py <SOLANA_MINT_ADDRESS> [--days 7] [--out MEMO.md]
+    python agent.py solana jupiter-exchange-solana bonk --compare
+    python agent.py jupiter-exchange-solana --html-out dashboard.html
+    python agent.py jupiter-exchange-solana --watch --interval 60
+    python agent.py jupiter-exchange-solana --watch --interval 5 --max-checks 3
+
+Environment:
+    COINGECKO_API_KEY   Optional free Demo/Analyst key (x-cg-demo-api-key).
+    SOLANA_RPC_URL      Optional; defaults to https://api.mainnet-beta.solana.com
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from datetime import datetime, timezone
+
+from diligence import (
+    DEFAULT_RPC_URL,
+    ApiError,
+    CoingeckoClient,
+    SolanaClient,
+    build_compare,
+    build_report,
+    evaluate_alerts,
+    render_compare_markdown,
+    render_markdown,
+)
+
+
+def load_dotenv(path=".env"):
+    """Tiny .env loader (KEY=VALUE per line) so no packages are needed."""
+    if not os.path.isfile(path):
+        return
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def run_watch(query, cg, sol, *, days, interval, max_checks, log_path="watch-events.jsonl"):
+    """Poll build_report on an interval; print + log alerts. Ctrl+C stops."""
+    cg.cache_ttl = 0  # monitor must see fresh prices, not cache
+    prev = None
+    checks = 0
+    print(f"[watch] {query} every {interval}s"
+          + (f", {max_checks} checks" if max_checks else ", until Ctrl+C"), flush=True)
+    while True:
+        checks += 1
+        try:
+            report = build_report(query, cg, sol, days=days)
+        except ApiError as exc:
+            print(f"[{_now()}] check #{checks}: ERROR {exc}", flush=True)
+            report = None
+        if report is not None:
+            alerts = evaluate_alerts(prev, report)
+            snap = report.get("snapshot", {}) or {}
+            print(f"[{_now()}] check #{checks}: {snap.get('name') or query} "
+                  f"price={snap.get('price_usd')} score={report.get('score')} "
+                  f"band={report.get('band')} pools=${report.get('total_pool_reserve_usd')}",
+                  flush=True)
+            for alert in alerts:
+                print(f"  ALERT: {alert}", flush=True)
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"ts": _now(), "query": query, "checks": checks,
+                                     "alerts": alerts, "score": report.get("score"),
+                                     "band": report.get("band"),
+                                     "price_usd": snap.get("price_usd")}) + "\n")
+            prev = report
+        if max_checks and checks >= max_checks:
+            print(f"[watch] done after {checks} checks; events in {log_path}")
+            return 0
+        try:
+            time.sleep(interval)
+        except KeyboardInterrupt:
+            print("\n[watch] stopped by user")
+            return 0
+
+
+def main(argv=None):
+    load_dotenv()
+    parser = argparse.ArgumentParser(
+        description="Token due-diligence agent: CoinGecko market data + Solana mint checks."
+    )
+    parser.add_argument(
+        "query",
+        nargs="+",
+        help="CoinGecko coin id (e.g. solana), ticker/name, or Solana mint address. "
+        "Multiple values require --compare.",
+    )
+    parser.add_argument("--compare", action="store_true",
+                        help="Compare all queries side-by-side (needs >= 2 queries)")
+    parser.add_argument("--days", type=int, default=7, help="Market-chart window in days (default 7)")
+    parser.add_argument("--out", default="memo.md", help="Markdown output path (default memo.md)")
+    parser.add_argument("--json-out", default=None, help="Also write the structured report as JSON")
+    parser.add_argument("--html-out", default=None,
+                        help="Also write a self-contained HTML dashboard page")
+    parser.add_argument("--watch", action="store_true",
+                        help="Monitor mode: poll repeatedly and alert on price/risk/authority/liquidity changes")
+    parser.add_argument("--interval", type=int, default=60, help="Watch poll interval seconds (default 60)")
+    parser.add_argument("--max-checks", type=int, default=0,
+                        help="Watch: stop after N checks (default 0 = run until Ctrl+C)")
+    parser.add_argument("--api-key", default=os.environ.get("COINGECKO_API_KEY"),
+                        help="CoinGecko API key (else COINGECKO_API_KEY env / .env)")
+    parser.add_argument("--rpc-url", default=os.environ.get("SOLANA_RPC_URL", DEFAULT_RPC_URL),
+                        help="Solana JSON-RPC URL (else SOLANA_RPC_URL env)")
+    parser.add_argument("--cache-dir", default=".cache",
+                        help="CoinGecko response cache dir, '' disables (default .cache)")
+    args = parser.parse_args(argv)
+
+    if args.compare and len(args.query) < 2:
+        parser.error("--compare needs at least 2 queries")
+    if not args.compare and len(args.query) > 1:
+        parser.error("multiple queries require --compare (or use the dashboard)")
+    if args.watch and args.compare:
+        parser.error("--watch takes a single query")
+
+    cg = CoingeckoClient(api_key=args.api_key, cache_dir=args.cache_dir or None)
+    sol = SolanaClient(rpc_url=args.rpc_url)
+
+    if args.watch:
+        return run_watch(args.query[0], cg, sol, days=args.days,
+                         interval=max(args.interval, 1), max_checks=args.max_checks)
+
+    try:
+        if args.compare:
+            reports = build_compare(args.query, cg, sol, days=args.days)
+            text = render_compare_markdown(reports)
+            payload = reports
+        else:
+            payload = build_report(args.query[0], cg, sol, days=args.days)
+            text = render_markdown(payload)
+    except ApiError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        print("hint: CoinGecko public limits are strict; set a free key via "
+              "COINGECKO_API_KEY (see .env.example) and wait/retry.", file=sys.stderr)
+        return 2
+
+    print(text)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        print(f"[wrote {args.out}]", file=sys.stderr)
+    if args.json_out:
+        with open(args.json_out, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, default=str)
+        print(f"[wrote {args.json_out}]", file=sys.stderr)
+    if args.html_out and not args.compare:
+        from dashboard import render_dashboard
+
+        with open(args.html_out, "w", encoding="utf-8") as fh:
+            fh.write(render_dashboard(payload))
+        print(f"[wrote {args.html_out}]", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

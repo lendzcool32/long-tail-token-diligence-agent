@@ -1,0 +1,173 @@
+# Solana Token Due-Diligence Agent
+
+**Don't buy a Solana token you haven't checked.** Paste a token and get a
+grounded, sourced risk memo in seconds: CoinGecko market data + chart, DEX
+pool liquidity depth, and Solana mint-authority checks — with every number
+traceable to its API and every risk point explained by a named rule.
+
+Built for the **Long Tail hackathon** (CoinGecko API × Superteam), **AI Agents
+track**, built 13–14 Dec 2026. Stdlib-only Python ≥3.9: no `pip install`,
+no build step. Market data via [CoinGecko API](https://www.coingecko.com/en/api).
+
+## For judges: run it in 30 seconds
+
+```bash
+# Option A — dashboard (recommended)
+python app.py
+# open http://127.0.0.1:8000  → try jupiter-exchange-solana, solana,
+# or a raw mint: JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN
+
+# Option B — CLI memo
+python agent.py jupiter-exchange-solana
+
+# Option C — tests (offline, no keys, no network)
+python -m unittest -v        # 44 tests
+```
+
+Optional: copy `.env.example` to `.env` and add a free CoinGecko Demo key
+(`COINGECKO_API_KEY`) for higher limits + onchain pool/token endpoints.
+Without a key everything still works on public rate limits; affected
+sections say so explicitly instead of showing invented numbers.
+
+## What it does
+
+| Capability | Where | Data source |
+|---|---|---|
+| Token snapshot: price, mcap, rank, 24h/7d, volume, ATH | CLI memo + dashboard KPI cards | CoinGecko `/coins/{id}` |
+| Price chart + volatility/range stats | Dashboard SVG chart, memo | CoinGecko `/coins/{id}/market_chart` |
+| "What's happening" narrative — category-relative move, window range, liquidity, authority status. **No asserted causes.** | Memo + dashboard | Computed from the report's own numbers |
+| Top DEX pools, reserves, 24h volume, per-pool price | Memo table + dashboard | CoinGecko Onchain pools API with key; labelled GeckoTerminal public fallback without |
+| Solana mint checks: supply, decimals, **mint/freeze authority** | Memo + dashboard | Solana JSON-RPC `getAccountInfo` (jsonParsed) |
+| **Deep checks**: Token-2022 extension traps (permanent delegate, transfer hook, default-frozen, transfer fees, pausable), holder concentration (top-10 accounts), creator fingerprint (creation tx → deployer wallet history), Metaplex metadata mutability (pure-Python PDA derivation), multisig authorities | Memo + dashboard "Deep checks" card | Solana RPC + CoinGecko `top_holders` (with key) |
+| Explainable risk score (0–100) with named flags | Everywhere | Transparent rules in `diligence.risk_flags` |
+| Same-category comparables | Memo + dashboard | CoinGecko `/coins/markets?category=` |
+| **Monitor mode**: polls on an interval, alerts on price moves ≥10%, risk-band worsening, authority appearing, pool liquidity drops ≥25% | `--watch` | Re-runs the full report; events → `watch-events.jsonl` |
+| Compare mode: N tokens side-by-side | `--compare` | Full report per token |
+| Static HTML export of the dashboard | `--html-out` | Same renderer as the live server |
+
+### Modes at a glance
+
+```bash
+python app.py                                             # dashboard server
+python agent.py jupiter-exchange-solana                   # memo → memo.md (+ JSON/HTML flags)
+python agent.py solana jupiter-exchange-solana --compare  # comparison table
+python agent.py jupiter-exchange-solana --watch --interval 60          # monitor until Ctrl+C
+python agent.py jupiter-exchange-solana --watch --interval 5 --max-checks 3   # bounded demo
+python agent.py <SOLANA_MINT>                             # raw-mint mode (RPC checks always run)
+```
+
+## How CoinGecko API is used (core data source)
+
+Attributed in every memo/dashboard footer: *Market data via CoinGecko API*.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /ping` | connectivity |
+| `GET /search` | resolve ticker/name → coin id |
+| `GET /coins/{id}` | snapshot, categories, Solana platform/mint address, ATH, supply |
+| `GET /coins/{id}/market_chart` | chart window (default 7d): change, range, volatility, dashboard series |
+| `GET /coins/markets?category=` | same-category comparables (capped at 3 attempts — best-effort) |
+| `GET /onchain/networks/solana/tokens/{address}` | raw-mint basics (key required, graceful note otherwise) |
+| `GET /onchain/networks/solana/tokens/{address}/pools` | top pools by reserves (key required; labelled GeckoTerminal fallback otherwise) |
+
+Reliability: bounded retries with backoff on 429/5xx (honours `Retry-After`),
+60-second disk response cache (`.cache/`, monitor mode bypasses it), and
+explicit `n/a` degradation — a failed section is labelled, never fabricated.
+
+## How Solana is used
+
+Via public JSON-RPC (`https://api.mainnet-beta.solana.com` by default,
+`SOLANA_RPC_URL` to override):
+
+- `getAccountInfo` (jsonParsed) on the mint → `uiAmount` supply, decimals,
+  **mint authority** (can create new supply) and **freeze authority** (can
+  freeze holder balances). Both active = scored risk flags; revoked = stated
+  as a positive check, with the actual authority address shown when active.
+- `getTokenSupply` fallback; Solana Explorer links in every report.
+- `getTokenLargestAccounts` for concentration (labelled upper-bound: accounts include pool vaults/CEX wallets). Public RPC rate-limits this heavy call — the agent retries, then degrades to an explicit note; with a CoinGecko key it uses the `top_holders` endpoint instead.
+- Creation-tx tracing: paged `getSignaturesForAddress` on the mint → oldest tx fee-payer = deployer, then deployer's observed history. Capped (3×1000) — heavily traded tokens honestly report "unknown" rather than guessing.
+- Metaplex metadata PDA derived in pure Python (seeds `["metadata", program, mint]`, SHA-256 + ed25519 off-curve bump search — no SDK), then Borsh-parsed for update authority + `is_mutable`.
+- Token-2022: `jsonParsed` extensions are audited individually (permanent delegate / transfer hook / default-frozen = high flags).
+- Read-only by design: the agent never signs, holds funds, or trades —
+  per the track FAQ, research/monitoring/reporting agents are welcome, and
+  this one's autonomy is *watching and alerting*, which is exactly the
+  "acts reliably on its own" lens for this track.
+
+## Architecture
+
+```
+                ┌──────────────────── CoinGecko API ────────────────────┐
+query ──► resolve coin/mint ──► snapshot · chart · comparables · pools ─┤
+                    │                                                   └──────────────┬──┘
+                    ├──► Solana RPC: mint authorities + supply ──────┐            │
+                    │                                                ▼            ▼
+                    └──────────────► build_report ──► risk flags/score ──► narrative (grounded)
+                                                              │
+              ┌───────────────────────────────────────────────┼────────────────────────┐
+              ▼                                               ▼                        ▼
+        markdown memo (CLI)                         HTML dashboard (app.py /   JSON report + watch
+                                                    --html-out, inline SVG)    alerts (JSONL events)
+```
+
+## Risk heuristic (transparent, auditable)
+
+Weights: high = 25, medium = 10, low = 3, info = 0 (cap 100).
+Bands: Low < 20 · Medium < 50 · High ≥ 50.
+Rules (`diligence.risk_flags`): freeze authority active (high); mint
+authority active; mint not found; ≥90% / ≥70% below ATH; |24h move| ≥ 20%;
+24h volume < 0.5% of market cap; thin total pool liquidity (<$100k medium,
+<$1M low); >80% of pool reserves in one venue; high chart volatility;
+rank > 500; circulating < total supply; **Token-2022 traps** (permanent
+delegate / transfer hook / default-frozen = high, transfer fees by size,
+pausable, mint-close authority); **FDV ≥10×/≥3× market cap** dilution;
+**young pool** (<7d oldest top pool) and **young mint** (<7d/<30d) ages;
+**volume >5× reserves** churn heuristic; extreme buy/sell imbalance;
+**top-10 account concentration** (labelled upper bound); **fresh deployer
+wallet**; **mutable metadata** (Metaplex PDA or Token-2022 update authority);
+no homepage/socials. The memo prints the flag behind every point — if a
+flag is wrong, you can see exactly why it fired.
+
+## Demo video (3 minutes)
+
+Intro animation first: `assets/demo-intro.mp4` (optional 8-second Blender
+title sequence — play it, then cut to the terminal).
+
+| Time | Shot | Say |
+|---|---|---|
+| 0:00–0:10 | Title animation | "Solana tokens move fast. This checks one before you buy." |
+| 0:10–0:50 | Dashboard: `python app.py`, open JUP report | KPI cards, score 6/100 Low, price chart |
+| 0:50–1:20 | Scroll: narrative + pools + deep checks | "$2.87M across top pools; authorities revoked; even Jupiter's metadata is still mutable — sourced, not asserted" |
+| 1:20–1:50 | CLI: `python agent.py solana` (native asset: no mint, honest n/a) then a raw JUP mint | Same checks via RPC keys or not |
+| 1:50–2:20 | Compare: `agent.py solana jupiter… --compare` | Side-by-side score table |
+| 2:20–2:40 | Watch: `--watch --interval 5 --max-checks 2` | "It acts on its own: alerts if price, risk band, authorities, or liquidity jump" |
+| 2:40–3:00 | `python -m unittest -v` → 44 OK; attribution footer | "Judge-runnable from this README, zero installs" |
+
+Demo video link (≤3 min, anyone-with-link):
+<!-- TODO(submitter): paste YouTube/Loom/X link here before submitting. -->
+
+Screenshots for judges who won't watch: run the dashboard, capture the JUP
+report (score/chart/narrative/pools/mint sections) and drop 2–4 images here:
+<!-- TODO(submitter): add screenshots/GIFs here before submitting. -->
+
+Live examples captured from real runs: [`example-jupiter-memo.md`](example-jupiter-memo.md) ·
+[`example-compare.md`](example-compare.md) ·
+[`example-jupiter-dashboard.html`](example-jupiter-dashboard.html) (open in any browser) ·
+[`example-t22-memo.md`](example-t22-memo.md) (Token-2022 pump.fun mint: extensions + 0-day pool flags live)
+
+## Limitations (honest list)
+
+- Public no-key CoinGecko limits are strict; heavy demoing may 429 (retries + cache mitigate; a free key fixes it).
+- Holder concentration needs Analyst-plan endpoints; without a key the memo shows pool depth instead and says so.
+- The score covers mint authority, liquidity, market structure and momentum — not contract audits, teams, or unlock schedules.
+- Pool reserves are the top-10 pools shown, labelled by source; GeckoTerminal fallback data is CoinGecko-family but not the CoinGecko Onchain API.
+
+## Layout
+
+```
+app.py            dashboard server (127.0.0.1, stdlib http.server)
+dashboard.py      report → HTML renderer + inline-SVG price chart (escaped, no external assets)
+agent.py          CLI: memo / compare / watch / html+json export, .env loader
+diligence.py      CoinGecko + Solana RPC + pools clients, risk flags, narrative, alerts, cache/retries
+test_diligence.py + test_dashboard.py   22 offline tests (fixtures/mocks, no network)
+assets/           demo-intro.mp4 (Blender title animation for the demo video)
+```

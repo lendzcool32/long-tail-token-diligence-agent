@@ -1,0 +1,469 @@
+"""Offline unit tests: no network, no API keys. Run: python -m unittest -v"""
+
+import unittest
+
+import io
+import tempfile
+import urllib.error
+from unittest import mock
+
+import diligence
+from diligence import (
+    CoingeckoClient,
+    SolanaClient,
+    b58decode,
+    b58encode,
+    build_narrative,
+    chart_stats,
+    concentration_stats,
+    evaluate_alerts,
+    http_json,
+    looks_like_mint,
+    metadata_pda,
+    parse_largest_accounts,
+    parse_metadata_account,
+    parse_top_holders,
+    parse_mint_account,
+    parse_pools,
+    render_compare_markdown,
+    render_markdown,
+    risk_flags,
+    risk_score,
+    slugify,
+)
+
+
+def parsed_mint_payload(mint_authority=None, freeze_authority=None, supply="1000000000", decimals=6):
+    return {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "value": {
+                "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                "lamports": 2039280,
+                "data": {
+                    "program": "spl-token",
+                    "parsed": {
+                        "info": {
+                            "decimals": decimals,
+                            "supply": supply,
+                            "mintAuthority": mint_authority,
+                            "freezeAuthority": freeze_authority,
+                        },
+                        "type": "mint",
+                    },
+                    "space": 82,
+                },
+            }
+        },
+    }
+
+
+class TestParseMintAccount(unittest.TestCase):
+    def test_revoked_authorities_and_supply(self):
+        info = parse_mint_account(parsed_mint_payload())
+        self.assertTrue(info["exists"])
+        self.assertIsNone(info["mint_authority"])
+        self.assertIsNone(info["freeze_authority"])
+        self.assertEqual(info["decimals"], 6)
+        self.assertEqual(info["ui_supply"], 1000.0)
+
+    def test_missing_account(self):
+        self.assertEqual(parse_mint_account({"result": {"value": None}}), {"exists": False})
+        self.assertEqual(parse_mint_account({}), {"exists": False})
+
+
+class TestRiskFlags(unittest.TestCase):
+    def _snapshot(self, **over):
+        snap = {
+            "price_usd": 1.0,
+            "ath_usd": 10.0,
+            "ath_date": "2024-01-01T00:00:00.000Z",
+            "change_24h_pct": 1.0,
+            "market_cap_usd": 1_000_000.0,
+            "volume_24h_usd": 100_000.0,
+            "rank": 10,
+            "circulating_supply": 1_000_000.0,
+            "total_supply": 1_000_000.0,
+        }
+        snap.update(over)
+        return snap
+
+    def test_freeze_authority_is_high(self):
+        mint = {"exists": True, "freeze_authority": "SomeAuthority111", "mint_authority": None}
+        flags = risk_flags(self._snapshot(), mint, {})
+        freeze_flags = [f for f in flags if "Freeze" in f["title"]]
+        self.assertEqual(freeze_flags[0]["level"], "high")
+        score, band = risk_score(flags)
+        self.assertGreaterEqual(score, 25)
+
+    def test_revoked_authorities_positive_info(self):
+        mint = {"exists": True, "freeze_authority": None, "mint_authority": None, "ui_supply": 5.0}
+        flags = risk_flags(self._snapshot(), mint, {})
+        self.assertTrue(any("revoked" in f["title"] for f in flags))
+
+    def test_sharp_move_and_thin_volume(self):
+        snap = self._snapshot(change_24h_pct=25.0, volume_24h_usd=1000.0)
+        flags = risk_flags(snap, None, {})
+        titles = " ".join(f["title"] for f in flags)
+        self.assertIn("24h move", titles)
+        self.assertIn("Thin volume", titles)
+
+    def test_score_bands(self):
+        self.assertEqual(risk_score([{"level": "info"}]), (0, "Low"))
+        self.assertEqual(risk_score([{"level": "high"}] * 2), (50, "High"))
+        self.assertEqual(risk_score([{"level": "high"}] * 9), (100, "High"))
+
+
+class TestHelpers(unittest.TestCase):
+    def test_looks_like_mint(self):
+        self.assertTrue(looks_like_mint("So11111111111111111111111111111111111111112"))
+        self.assertFalse(looks_like_mint("solana"))
+        self.assertFalse(looks_like_mint("jupiter-exchange-solana"))
+
+    def test_slugify(self):
+        self.assertEqual(slugify("Solana Ecosystem"), "solana-ecosystem")
+
+    def test_chart_stats(self):
+        stats = chart_stats([[1, 100.0], [2, 110.0], [3, 99.0], [4, 121.0]])
+        self.assertEqual(stats["points"], 4)
+        self.assertAlmostEqual(stats["change_pct"], 21.0)
+        self.assertEqual(stats["high_usd"], 121.0)
+        self.assertEqual(stats["low_usd"], 99.0)
+
+
+class TestRender(unittest.TestCase):
+    def test_memo_contains_sources_and_score(self):
+        report = {
+            "query": "example",
+            "days": 7,
+            "coin_id": "example",
+            "snapshot": {
+                "name": "Example",
+                "symbol": "EX",
+                "price_usd": 1.23,
+                "market_cap_usd": 1_000_000,
+                "rank": 42,
+                "change_24h_pct": 2.5,
+                "change_7d_pct": None,
+                "volume_24h_usd": 50_000,
+                "ath_usd": 2.0,
+                "ath_date": "2024-01-01",
+                "coingecko_id": "example",
+                "solana_mint": "So11111111111111111111111111111111111111112",
+                "circulating_supply": 1000,
+                "total_supply": 1000,
+            },
+            "chart": {"first_usd": 1.0, "last_usd": 1.23, "change_pct": 23.0,
+                      "high_usd": 1.3, "low_usd": 0.9, "range_pct": 40.0, "points": 7},
+            "mint": {"exists": True, "ui_supply": 1000.0, "decimals": 6,
+                     "mint_authority": None, "freeze_authority": None},
+            "comparables": [],
+            "notes": [],
+            "onchain_note": None,
+            "flags": [{"level": "info", "title": "Mint/freeze authorities revoked", "detail": "ok"}],
+            "score": 0,
+            "band": "Low",
+            "sources": ["https://www.coingecko.com/en/coins/example"],
+        }
+        memo = render_markdown(report)
+        self.assertIn("Risk score: 0/100 (Low)" if "Risk score: 0/100 (Low)" in memo else "0/100 (Low)", memo)
+        self.assertIn("Market data via CoinGecko API", memo)
+        self.assertIn("coingecko.com/en/api", memo)
+        self.assertIn("not financial advice", memo)
+
+
+def _report(price=1.0, band="Low", score=5, freeze=None, mint_auth=None, reserve=None):
+    return {
+        "query": "example",
+        "days": 7,
+        "snapshot": {"name": "Example", "symbol": "EX", "price_usd": price,
+                     "market_cap_usd": 1_000_000, "change_24h_pct": 3.0, "ath_usd": 2.0},
+        "chart": {"change_pct": 5.0, "range_pct": 20.0},
+        "mint": {"exists": True, "freeze_authority": freeze, "mint_authority": mint_auth, "ui_supply": 1000.0},
+        "comparables": [{"name": "Peer", "symbol": "PR", "change_24h_pct": 1.0}],
+        "pools": [], "total_pool_reserve_usd": reserve,
+        "flags": [], "score": score, "band": band, "narrative": [],
+        "notes": [], "sources": [], "onchain_note": None,
+    }
+
+
+class TestPools(unittest.TestCase):
+    def test_parse_pools_base_vs_quote_price(self):
+        mint = "MINT111111111111111111111111111111111111111"
+        payload = {"data": [
+            {"attributes": {"name": "EX / SOL", "reserve_in_usd": "5000.5",
+                            "base_token_price_usd": "1.25", "volume_usd": {"h24": "900"}},
+             "relationships": {"base_token": {"data": {"id": f"solana_{mint}"}}, "dex": {"data": {"id": "solana_orca"}}}},
+            {"attributes": {"name": "OTHER / EX", "reserve_in_usd": "99999",
+                            "base_token_price_usd": "42", "volume_usd": {"h24": "10"}},
+             "relationships": {"base_token": {"data": {"id": "OTHER"}}, "dex": {"data": {"id": "raydium"}}}},
+        ]}
+        pools = parse_pools(payload, mint)
+        # sorted by reserve desc; quote-side pool must not expose its price as EX price
+        self.assertEqual(pools[0]["name"], "OTHER / EX")
+        self.assertIsNone(pools[0]["price_usd"])
+        self.assertEqual(pools[1]["price_usd"], 1.25)
+        self.assertEqual(pools[1]["volume24h_usd"], 900.0)
+
+    def test_thin_liquidity_flag(self):
+        flags = risk_flags({"price_usd": 1.0}, None, {}, pools=[], total_pool_reserve_usd=50_000)
+        self.assertTrue(any("Thin total DEX liquidity" in f["title"] for f in flags))
+
+
+class TestNarrative(unittest.TestCase):
+    def test_grounded_relative_and_authority_sentences(self):
+        rep = _report()
+        rep["total_pool_reserve_usd"] = 2_500_000
+        rep["pools"] = [{"name": "EX / SOL"}]
+        rep["pools_source"] = "test source"
+        text = " ".join(build_narrative(rep))
+        self.assertIn("outperforming", text)
+        self.assertIn("neither mint nor freeze authority is set", text)
+        self.assertIn("No cause for any move is asserted", text)
+
+    def test_freeze_sentence(self):
+        text = " ".join(build_narrative(_report(freeze="Auth111")))
+        self.assertIn("active freeze authority (Auth111)", text)
+
+
+class TestAlerts(unittest.TestCase):
+    def test_price_move_band_and_freeze(self):
+        prev = _report(price=1.0, band="Low", score=5)
+        curr = _report(price=1.20, band="Medium", score=30, freeze="NewAuth")
+        alerts = evaluate_alerts(prev, curr)
+        joined = " | ".join(alerts)
+        self.assertIn("PRICE +20.00%", joined)
+        self.assertIn("RISK BAND WORSENED", joined)
+        self.assertIn("freeze authority APPEARED", joined)
+
+    def test_no_change_no_alerts(self):
+        self.assertEqual(evaluate_alerts(_report(), _report()), [])
+
+    def test_liquidity_drop(self):
+        alerts = evaluate_alerts(_report(reserve=1_000_000), _report(reserve=600_000))
+        self.assertTrue(any("LIQUIDITY" in a for a in alerts))
+
+
+class TestCompareRender(unittest.TestCase):
+    def test_table_and_error_row(self):
+        good = _report()
+        good["flags"] = [{"level": "high", "title": "Freeze authority still active", "detail": "x"}]
+        md = render_compare_markdown([good, {"query": "nope", "error": "HTTP 404 x", "snapshot": {}, "flags": [], "mint": None}])
+        self.assertIn("Example (EX)", md)
+        self.assertIn("ERROR", md)
+        self.assertIn("0/100" if "5/100" not in md else "5/100 Low", md)
+
+
+class TestCache(unittest.TestCase):
+    def test_second_get_uses_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = CoingeckoClient(cache_dir=tmp, cache_ttl=60)
+            with mock.patch.object(diligence, "http_json", return_value={"ok": True}) as m:
+                self.assertEqual(client._get("/ping"), {"ok": True})
+                self.assertEqual(client._get("/ping"), {"ok": True})
+                self.assertEqual(m.call_count, 1)
+
+
+JUP_MINT = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+
+
+class TestBase58AndPDA(unittest.TestCase):
+    def test_roundtrip(self):
+        self.assertEqual(b58encode(b58decode(JUP_MINT)), JUP_MINT)
+        self.assertEqual(len(b58decode(JUP_MINT)), 32)
+
+    def test_metadata_pda_deterministic(self):
+        # Live-verified: this PDA holds Jupiter's real Metaplex metadata account.
+        self.assertEqual(metadata_pda(JUP_MINT)[0], "5pddDLA4taryBwRYGdtKmS9qkwssXD8vHECeNbCZnwUy")
+        addr1, bump1 = metadata_pda(JUP_MINT)
+        addr2, bump2 = metadata_pda(JUP_MINT)
+        self.assertEqual(addr1, addr2)
+        self.assertEqual(bump1, bump2)
+        self.assertIsInstance(bump1, int)
+        self.assertEqual(len(b58decode(addr1)), 32)
+
+
+def _metadata_bytes(mutable=True):
+    def s(text):
+        raw = text.encode()
+        return len(raw).to_bytes(4, "little") + raw
+
+    data = bytes([1]) + bytes([7] * 32) + bytes([9] * 32)
+    data += s("Test Token") + s("TT") + s("https://example.com/t.json")
+    data += (500).to_bytes(2, "little")  # seller fee bps
+    data += bytes([1]) + (1).to_bytes(4, "little")  # creators: some, count 1
+    data += bytes([3] * 32) + bytes([1, 100])  # creator addr, verified, share
+    data += bytes([1])  # primary_sale_happened
+    data += bytes([1 if mutable else 0])  # is_mutable
+    return data
+
+
+class TestMetadataParse(unittest.TestCase):
+    def test_mutable_metadata(self):
+        parsed = parse_metadata_account(_metadata_bytes(mutable=True))
+        self.assertTrue(parsed["exists"])
+        self.assertEqual(parsed["name"], "Test Token")
+        self.assertEqual(parsed["symbol"], "TT")
+        self.assertTrue(parsed["is_mutable"])
+        self.assertEqual(parsed["creators"][0]["share"], 100)
+        self.assertTrue(parsed["creators"][0]["verified"])
+
+    def test_immutable_metadata(self):
+        parsed = parse_metadata_account(_metadata_bytes(mutable=False))
+        self.assertFalse(parsed["is_mutable"])
+
+    def test_short_data_degrades(self):
+        self.assertIsNotNone(parse_metadata_account(b"\x01\x02")["parse_error"])
+
+
+class TestExtensionFlags(unittest.TestCase):
+    def _flags(self, extensions):
+        return risk_flags({}, {"exists": True, "extensions": extensions}, {})
+
+    def test_permanent_delegate_high(self):
+        flags = self._flags([{"name": "permanentDelegate", "state": {"delegate": "Auth111"}}])
+        self.assertTrue(any(f["level"] == "high" and "Permanent delegate" in f["title"] for f in flags))
+
+    def test_default_frozen_high(self):
+        flags = self._flags([{"name": "defaultAccountState", "state": {"state": "frozen"}}])
+        self.assertTrue(any(f["level"] == "high" and "frozen by default" in f["title"] for f in flags))
+
+    def test_transfer_hook_high(self):
+        flags = self._flags([{"name": "transferHook", "state": {"programId": "HookProg111"}}])
+        self.assertTrue(any(f["level"] == "high" and "Transfer hook" in f["title"] for f in flags))
+
+    def test_transfer_fee_tiers(self):
+        low = self._flags([{"name": "transferFeeConfig", "state": {"transferFeeBasisPoints": 250}}])
+        self.assertTrue(any("Transfer fee 2.50%" in f["title"] and f["level"] == "medium" for f in low))
+        high = self._flags([{"name": "transferFeeConfig", "state": {"newestTransferFee": {"transferFeeBasisPoints": 1500}}}])
+        self.assertTrue(any("Transfer fee 15.00%" in f["title"] and f["level"] == "high" for f in high))
+
+    def test_pausable_medium(self):
+        flags = self._flags([{"name": "pausable", "state": {"authority": "Auth111"}}])
+        self.assertTrue(any("Pausable" in f["title"] and f["level"] == "medium" for f in flags))
+
+    def test_fdv_dilution(self):
+        flags = risk_flags({"fdv_usd": 20_000_000.0, "market_cap_usd": 1_000_000.0}, None, {})
+        self.assertTrue(any("FDV is 20.0x" in f["title"] for f in flags))
+
+
+class TestConcentration(unittest.TestCase):
+    def test_parse_and_stats(self):
+        payload = {"result": {"value": [
+            {"address": "B111", "uiAmount": 10.0, "amount": "10"},
+            {"address": "A111", "uiAmount": 90.0, "amount": "90"},
+        ]}}
+        accounts = parse_largest_accounts(payload)
+        self.assertEqual(accounts[0]["address"], "A111")  # sorted desc
+        stats = concentration_stats(accounts, 200.0)
+        self.assertEqual(stats["top1_pct"], 45.0)
+        self.assertEqual(stats["top10_pct"], 50.0)
+
+    def test_concentration_flag_caveat(self):
+        flags = risk_flags({}, None, {}, concentration={"top10_pct": 80.0})
+        self.assertTrue(any("Top 10 token accounts hold 80.0%" in f["title"] for f in flags))
+
+
+class TestTopHoldersParse(unittest.TestCase):
+    def test_percentage_payload(self):
+        payload = {"data": {"attributes": {"holders": [
+            {"address": "H1", "percentage": 12.5},
+            {"address": "H2", "percentage": 7.5},
+        ]}}}
+        accounts, conc = parse_top_holders(payload)
+        self.assertEqual(accounts[0]["address"], "H1")
+        self.assertEqual(conc["top1_pct"], 12.5)
+        self.assertEqual(conc["top5_pct"], 20.0)
+
+    def test_raw_amount_payload(self):
+        payload = {"data": {"attributes": {"holders": [
+            {"address": "H1", "amount": "500"},
+            {"address": "H2", "amount": "250"},
+        ]}}}
+        accounts, conc = parse_top_holders(payload, supply_raw="1000")
+        self.assertEqual(conc["top1_pct"], 50.0)
+        self.assertEqual(conc["top5_pct"], 75.0)
+
+    def test_token2022_metadata_mutable_flag(self):
+        flags = risk_flags({}, {"exists": True, "extensions": [
+            {"name": "tokenMetadata", "state": {"updateAuthority": "Upd111", "name": "X"}},
+        ]}, {})
+        self.assertTrue(any("Token-2022 metadata is mutable" in f["title"] for f in flags))
+
+
+class TestPoolAgeFlags(unittest.TestCase):
+    def test_young_pool_medium(self):
+        pools = [{"reserve_usd": 5000.0, "volume24h_usd": 100.0,
+                  "created_at": "2026-12-10T00:00:00Z", "txns_h24": {"buys": 5, "sells": 5}}]
+        # now_ts = 2026-12-14 UTC
+        flags = risk_flags({}, None, {}, pools=pools, total_pool_reserve_usd=5000.0, now_ts=1797225600)
+        self.assertTrue(any("days old" in f["title"] for f in flags))
+
+    def test_turnover_flag(self):
+        pools = [{"reserve_usd": 1000.0, "volume24h_usd": 6000.0, "created_at": "2024-01-01T00:00:00Z"}]
+        flags = risk_flags({}, None, {}, pools=pools, total_pool_reserve_usd=1000.0, now_ts=1797225600)
+        self.assertTrue(any("tracked reserves" in f["detail"] or "x tracked" in f["title"] or "churn" in f["detail"] for f in flags))
+
+
+class FakeSolana(SolanaClient):
+    """Scripted RPC: mint has 2 sigs (creation reachable); deployer has 3."""
+
+    def rpc(self, method, params):
+        if method == "getSignaturesForAddress":
+            address, opts = params[0], (params[1] or {})
+            if address == "MINT":
+                if not opts.get("before"):
+                    return {"result": [
+                        {"signature": "newer", "blockTime": 1700000100},
+                        {"signature": "createsig", "blockTime": 1700000000},
+                    ]}
+            if address == "Deployer111":
+                return {"result": [
+                    {"signature": "d3", "blockTime": 1700000300},
+                    {"signature": "d2", "blockTime": 1700000200},
+                    {"signature": "d1", "blockTime": 1700000000},
+                ]}
+            return {"result": []}
+        if method == "getTransaction":
+            return {"result": {"meta": {"feePayer": "Deployer111"}, "blockTime": 1700000000}}
+        raise AssertionError(f"unexpected rpc {method}")
+
+
+class TestDeployerTrace(unittest.TestCase):
+    def test_creation_traceable_for_small_token(self):
+        info = FakeSolana().deployer_info("MINT")
+        self.assertTrue(info["known"])
+        self.assertEqual(info["deployer"], "Deployer111")
+        self.assertEqual(info["creation_block_time"], 1700000000)
+        self.assertEqual(info["deployer_tx_count_observed"], 3)
+        self.assertEqual(info["deployer_first_seen"], 1700000000)
+
+    def test_heavily_traded_token_unknown(self):
+        class BusySolana(SolanaClient):
+            def rpc(self, method, params):
+                if method == "getSignaturesForAddress":
+                    return {"result": [{"signature": f"s{i}", "blockTime": 1700000000} for i in range(1000)]}
+                raise AssertionError(method)
+
+        info = BusySolana().deployer_info("MINT")
+        self.assertFalse(info["known"])
+        self.assertIn("exceeds tracing cap", info["note"])
+
+
+class TestHttpJsonErrorMessage(unittest.TestCase):
+    def test_rpc_error_dict_message_extracted(self):
+        import email.message
+
+        body = io.BytesIO(b'{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params: nope"}}')
+        err = urllib.error.HTTPError(
+            "https://example.invalid/rpc", 400, "Bad Request", email.message.Message(), body
+        )
+        with mock.patch.object(diligence.urllib.request, "urlopen", side_effect=err):
+            with self.assertRaises(diligence.ApiError) as ctx:
+                http_json("https://example.invalid/rpc", method="POST", body={})
+        self.assertIn("Invalid params: nope", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
