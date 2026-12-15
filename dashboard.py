@@ -225,6 +225,21 @@ button:hover{transform:translateY(-1px)} button:disabled{opacity:.65;transform:n
 .checking[hidden]{display:none!important}
 .beginner{margin-top:10px;padding:10px 12px;border-radius:12px;background:rgba(225,29,72,.10);border:1px solid rgba(225,29,72,.35);font-size:14px}
 .flag-explain{margin-top:5px;color:#a8a0a0;font-size:13px}.flag-explain summary{cursor:pointer;color:#7dd3fc}
+.layout{display:grid;grid-template-columns:248px minmax(0,1fr);gap:16px;align-items:start}
+.sidebar{position:sticky;top:84px;display:flex;flex-direction:column;gap:12px}
+.side-card{background:linear-gradient(145deg,rgba(255,255,255,.06),rgba(255,255,255,.015));border:1px solid rgba(255,255,255,.09);border-radius:16px;padding:14px;box-shadow:inset 0 1px 0 rgba(255,255,255,.07)}
+.side-card h2{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#fda4af;margin:0 0 10px}
+.side-card h3{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:#e5e7eb;margin:0 0 8px}
+.side-nav{display:flex;flex-direction:column;gap:6px;margin-bottom:4px}
+.side-nav a{padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06);color:#e6e9f0;text-decoration:none;font-size:13.5px}
+.side-nav a:hover{border-color:rgba(225,29,72,.55)}
+.side-form{display:flex;flex-direction:column;gap:6px;margin-top:12px}
+.side-form label{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#8b95a7}
+.side-form input{width:100%}.side-form button{width:100%}
+.side-row{display:flex;justify-content:space-between;gap:8px;font-size:13px;padding:4px 0;color:#cbd5e1}
+.side-row b{color:#f8fafc}
+.content{min-width:0}.content>*:first-child{margin-top:0}
+@media(max-width:900px){.layout{grid-template-columns:1fr}.sidebar{position:static}}
 .more-tools{color:#a8a0a0;font-size:13px}.more-tools summary{cursor:pointer;padding:6px 0}
 .sample-banner{margin:0 0 14px;padding:12px 16px;border-radius:14px;border:1px solid rgba(225,29,72,.55);
 background:linear-gradient(145deg,rgba(225,29,72,.22),rgba(225,29,72,.06));font-weight:700;font-size:14px}
@@ -830,6 +845,54 @@ def render_dashboard(report):
         f"<button type='submit'>Ask</button></form>"
     )
 
+    _cur_q = urllib.parse.quote(str(report.get("query") or ""))
+    _demo_suffix = "&demo=1" if _is_sample else ""
+    sidebar_html = f"""<aside class="sidebar">
+<div class="side-card"><h2>Safety toolkit</h2>
+<nav class="side-nav">
+<a href="/">Token report</a>
+<a href="/report?demo=1">Offline demo</a>
+<a href="/scan">Scan trending pools</a>
+<a href="/report?q={_cur_q}&amp;_days={esc(days)}{_demo_suffix}">Reload this token</a>
+</nav>
+<form class="side-form" method="GET" action="/wallet">
+<label for="side-wallet">Wallet check</label>
+<input id="side-wallet" name="address" placeholder="Wallet address" required>
+<button type="submit">Check wallet</button>
+<button type="button" id="connect-wallet">Connect Phantom</button>
+</form>
+<form class="side-form" method="GET" action="/compare">
+<label for="side-compare">Compare tokens</label>
+<input id="side-compare" name="q" placeholder="bonk, jup" required>
+<button type="submit">Compare</button>
+</form>
+<form class="side-form" method="GET" action="/tx">
+<label for="side-tx">Tx forensics</label>
+<input id="side-tx" name="signature" placeholder="Transaction signature" required>
+<button type="submit">Analyze tx</button>
+</form>
+</div>
+<div class="side-card"><h3>Quick checks</h3><div class="chips">
+<a class="chip" href="/report?q=jupiter-exchange-solana">JUP</a>
+<a class="chip" href="/report?q=bonk">BONK</a>
+<a class="chip" href="/report?q=solana">SOL</a>
+<a class="chip" href="/report?q=usd-coin">USDC</a>
+<a class="chip" href="/report?q=9VSgoC7yZWs4v53cScCwfxtQbqRRzcgecahxtJu5pump">New memecoin</a>
+</div></div>
+<div class="side-card"><h3>Ask investigator</h3><div class="side-nav">
+<a href="/report?q={_cur_q}&amp;ask={urllib.parse.quote('Why is this token dangerous?')}">Why is this dangerous?</a>
+<a href="/report?q={_cur_q}&amp;ask={urllib.parse.quote('Who funded the major holders?')}">Who funded the major holders?</a>
+<a href="/report?q={_cur_q}&amp;ask={urllib.parse.quote('How much can top holders sell into pool liquidity?')}">Liquidity stress test</a>
+<a href="/report?q={_cur_q}&amp;ask={urllib.parse.quote('Who created this token and who funded them?')}">Developer history</a>
+</div></div>
+<div class="side-card"><h3>Report health</h3>
+<div class="side-row"><span>Confidence</span><b>{esc(report.get('score_confidence') or 'n/a')}</b></div>
+<div class="side-row"><span>Data completeness</span><b>{esc((_comp or {}).get('sections_present'))}/{esc((_comp or {}).get('sections_total'))}</b></div>
+<div class="side-row"><span>Provenance calls</span><b>{len(report.get('provenance') or [])}</b></div>
+<div class="side-row"><span>Risk score</span><b>{esc(score)}/100 {esc(band)}</b></div>
+</div>
+</aside>"""
+
     blink_html = ""
     public_base = report.get("public_base")
     if public_base:
@@ -855,18 +918,11 @@ def render_dashboard(report):
 <select name="days" aria-label="Days">{''.join(f"<option {'selected' if str(days)==d else ''} value='{d}'>{d}d</option>" for d in ('1','7','14','30'))}</select>
 <button type="submit">Run check</button>
 </form>
-<form class="search-form wallet-form" method="GET" action="/wallet">
-<input name="address" size="28" placeholder="Wallet address" aria-label="Wallet address" required>
-<button type="submit">Wallet check</button>
-<button type="button" id="connect-wallet">Connect Phantom</button>
-</form>
-<form class="search-form" method="GET" action="/compare">
-<input name="q" size="26" placeholder="Compare: bonk, jup" aria-label="Compare tokens">
-<button type="submit">Compare</button>
-</form>
 </header>
 {sample_banner}
-
+<div class="layout">
+{sidebar_html}
+<div class="content">
 <section class="card hero">
 <div>
 <div class="hero-head">{avatar_html}<div>
@@ -915,6 +971,7 @@ def render_dashboard(report):
 {prov_html}
 <p>Market data via <a href="https://www.coingecko.com/en/api">CoinGecko API</a>.
 Solana checks via public JSON-RPC. Research tool only — not financial advice.</p></section>
+</div></div>
 </main>
 {CHECKING_HTML}
 {CHECKING_SCRIPT}
@@ -954,7 +1011,7 @@ def render_wallet_dashboard(wallet_report):
 <title>Wallet check — {esc(wallet_report.get('address'))}</title>
 <style>{CSS}</style></head><body><main>
 <header class="topbar"><div class="brand"><span class="mark">✓</span><span>TOKEN <span class="grad">DUE-DILIGENCE</span></span></div>
-<a href="/">← Token check</a></header>
+<a href="/">← Token check</a> · <a href="/scan">Scan trending</a> · <a href="/report?demo=1">Offline demo</a></header>
 <section class="card"><h2>Wallet holdings risk check</h2>
 <p class="muted">Wallet <code>{esc(wallet_report.get('address'))}</code> · {esc(wallet_report.get('evaluated_count'))} of {esc(wallet_report.get('holdings_total') or len(holdings))} holdings fully evaluated (ranked by {esc(wallet_report.get('ranking') or 'ui_amount')}){(' · showing first 100 of ' + esc(wallet_report.get('holdings_total'))) if wallet_report.get('truncated') else ''} · read-only, nothing signed{(" · ⚠ RPC errors (holdings may be incomplete): " + esc("; ".join(wallet_report.get('errors') or []))) if wallet_report.get('errors') else ""}</p>
 <div class="scroll-x"><table><thead><tr><th>Token</th><th>UI amount</th><th>Price</th><th>Risk</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>

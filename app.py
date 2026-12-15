@@ -43,6 +43,7 @@ from diligence import (
     looks_like_mint,
     render_compare_markdown,
     render_markdown,
+    summarize_transaction,
 )
 from mcp_server import handle_message as _mcp_handle_message
 from solana_tx import build_unsigned_memo_tx
@@ -299,6 +300,50 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 return
             if path == "/api/actions/attest":
                 self._handle_blink_get(qs, action="attest")
+                return
+            if path == "/tx":
+                sig = (qs.get("signature") or [""])[0].strip()
+                if not sig or not (32 <= len(sig) <= 128):
+                    self._error_page("tx", "Missing or invalid ?signature= transaction signature", status=400)
+                    return
+                _cg2, _sol2 = _fresh_clients()
+                try:
+                    _tx = _sol2.rpc(
+                        "getTransaction",
+                        [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 1}],
+                    ).get("result")
+                except ApiError as exc:
+                    self._error_page(sig, exc)
+                    return
+                if not _tx:
+                    self._error_page(sig, "transaction not found", status=404)
+                    return
+                _s = summarize_transaction(_tx)
+                _trows = "".join(
+                    f"<tr><td>{html_mod.escape(str(t['source']))}</td><td>{html_mod.escape(str(t['destination']))}</td>"
+                    f"<td>{html_mod.escape(str(t['lamports']))}</td></tr>" for t in _s["system_transfers"])
+                _crows = "".join(
+                    f"<tr><td>{html_mod.escape(str(c['account']))}</td><td>{html_mod.escape(str(c['mint']))}</td>"
+                    f"<td>{html_mod.escape(str(c['pre_ui']))} → {html_mod.escape(str(c['post_ui']))} (Δ {html_mod.escape(str(c['delta_ui']))})</td></tr>"
+                    for c in _s["token_balance_changes"])
+                self._send(
+                    "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+                    "<title>Tx forensics — Token due-diligence</title>"
+                    "<style>body{font-family:system-ui;background:#050304;color:#f3ecec;margin:0}"
+                    "main{max-width:1000px;margin:0 auto;padding:24px}"
+                    ".card{background:linear-gradient(145deg,rgba(255,255,255,.06),rgba(255,255,255,.02));border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:18px;margin:14px 0}"
+                    "table{border-collapse:collapse;width:100%}th,td{padding:7px 8px;border-bottom:1px solid rgba(255,255,255,.08);text-align:left;word-break:break-all}"
+                    "code{color:#fbbf24;font-size:12px}a{color:#7dd3fc}</style></head><body><main>"
+                    "<p><a href='/'>← Token check</a></p>"
+                    f"<section class='card'><h2>Transaction forensics</h2><p><code>{html_mod.escape(sig)}</code></p>"
+                    f"<p>Slot {html_mod.escape(str(_s['slot']))} · Block time {html_mod.escape(str(_s['block_time']))} · "
+                    f"Fee payer <code>{html_mod.escape(str(_s['fee_payer']))}</code> · Fee {html_mod.escape(str(_s['fee_lamports']))} lamports · "
+                    f"Error: {html_mod.escape(str(_s['error'] or 'none'))}</p>"
+                    f"<p>Programs: {html_mod.escape(', '.join(_s['programs']))}</p></section>"
+                    f"<section class='card'><h2>System transfers</h2><table><tbody>{_trows or '<tr><td>None</td></tr>'}</tbody></table></section>"
+                    f"<section class='card'><h2>Token balance changes</h2><table><thead><tr><th>Account</th><th>Mint</th><th>Change</th></tr></thead><tbody>{_crows or '<tr><td colspan=3>None</td></tr>'}</tbody></table></section>"
+                    "</main></body></html>"
+                )
                 return
             if path == "/compare":
                 raw_q = (qs.get("q") or [""])[0]

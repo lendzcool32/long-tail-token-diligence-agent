@@ -113,6 +113,18 @@ class TestDashboard(unittest.TestCase):
         self.assertIn("Sell simulation — unavailable", out)
         self.assertNotIn("GeckoTerminal intel</h3>", out)
 
+    def test_sidebar_toolkit_present(self):
+        rep = fixture_report()
+        rep["creator"] = {"known": True, "deployer": "Deployer111", "deployer_tx_count_observed": 3}
+        rep["wallet_clusters"] = {"clusters": [], "insider_share_pct": 0.0, "linked_to_deployer": []}
+        out = render_dashboard(rep)
+        self.assertIn("Safety toolkit", out)
+        self.assertIn('action="/wallet"', out)
+        self.assertIn('action="/compare"', out)
+        self.assertIn('action="/tx"', out)
+        self.assertIn("Wallet relationships", out)
+        self.assertIn("Ask investigator", out)
+
     def test_svg_chart_needs_two_points(self):
         self.assertIn("No chart series", svg_price_chart([[1, 1.0]]))
         self.assertIn("<polyline", svg_price_chart([[1, 1.0], [2, 2.0], [3, 1.5]]))
