@@ -123,6 +123,7 @@ class CoingeckoClient:
         self.cache_dir = cache_dir
         self.cache_ttl = cache_ttl  # seconds; 0 disables (used by monitor mode)
         self.provenance = []  # per-call audit log: endpoint, cached?, timestamp
+        self._stale_hits = []  # endpoints served stale-on-error during this client life
 
     def _log_provenance(self, source, endpoint, cached):
         self.provenance.append({
@@ -161,6 +162,18 @@ class CoingeckoClient:
             data = http_json(url, headers=self._headers(), timeout=timeout, retries=retries)
         except ApiError:
             self._log_provenance("coingecko", path, False)
+            # Stale-on-error: an expired cached response beats no data at all
+            # (labelled via provenance cached=True + _stale_hits note upstream).
+            if self.cache_dir:
+                cache_file = self._cache_path(url)
+                try:
+                    with open(cache_file, encoding="utf-8") as fh:
+                        stale = json.load(fh)
+                    self._stale_hits.append(path)
+                    self._log_provenance("coingecko", path, True)
+                    return stale
+                except (OSError, ValueError):
+                    pass
             raise
         self._log_provenance("coingecko", path, False)
         if self.cache_dir and self.cache_ttl > 0:
@@ -547,6 +560,7 @@ class SolanaClient:
             return out
         out["deployer"] = payer
         out["known"] = True
+        dsigs = []
         try:
             dsigs = self.rpc("getSignaturesForAddress", [payer, {"limit": 100}]).get("result") or []
             out["deployer_tx_count_observed"] = len(dsigs)
@@ -554,6 +568,18 @@ class SolanaClient:
             if dsigs and len(dsigs) < 100:
                 out["deployer_first_seen"] = dsigs[-1].get("blockTime")
         except ApiError:
+            pass
+        # Funding-source trace: who first sent SOL to the deployer wallet?
+        try:
+            if dsigs and len(dsigs) < 100:
+                oldest_d = dsigs[-1].get("signature")
+                if oldest_d:
+                    dtx = self.rpc(
+                        "getTransaction",
+                        [oldest_d, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}],
+                    ).get("result") or {}
+                    out.update(_parse_funding_source(dtx, payer))
+        except (ApiError, KeyError, TypeError, IndexError):
             pass
         return out
 
@@ -759,15 +785,59 @@ class GeckoTerminalClient:
             f"{urllib.parse.quote(mint_address, safe='')}/pools"
             f"?page=1&limit={int(limit)}"
         )
+        cache_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache", "gt")
+        cache_file = os.path.join(cache_dir, f"{mint_address}.json")
+        cached_payload = None
+        try:
+            with open(cache_file, encoding="utf-8") as fh:
+                cached_payload = json.load(fh)
+        except (OSError, ValueError):
+            cached_payload = None
+        fresh = False
+        if cached_payload is not None:
+            try:
+                fresh = (time.time() - os.path.getmtime(cache_file)) < 300
+            except OSError:
+                fresh = False
+        if fresh:
+            self._log("cached")
+            return parse_pools(cached_payload, mint_address)
         try:
             data = http_json(url, timeout=8, retries=0)
         except ApiError:
-            self.provenance.append({"source": "geckoterminal", "endpoint": "/tokens/{mint}/pools",
+            self._log("live-failed")
+            if cached_payload is not None:  # stale-on-error, like CoinGecko cache
+                self._log("cached")
+                return parse_pools(cached_payload, mint_address)
+            raise
+        self._log("live")
+        try:
+            os.makedirs(cache_dir, exist_ok=True)
+            tmp = f"{cache_file}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            os.replace(tmp, cache_file)
+        except OSError:
+            pass
+        return parse_pools(data, mint_address)
+
+    def _log(self, mode):
+        self.provenance.append({"source": "geckoterminal", "endpoint": "/tokens/{mint}/pools",
+                                "cached": mode == "cached",
+                                "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+
+    def token_info(self, mint_address):
+        """Keyless GT token intel via GeckoTerminal public API."""
+        url = f"{self.BASE}/networks/solana/tokens/{urllib.parse.quote(mint_address, safe='')}"
+        try:
+            data = http_json(url, timeout=8, retries=0)
+        except ApiError:
+            self.provenance.append({"source": "geckoterminal", "endpoint": "/tokens/{mint}",
                                     "cached": False, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
             raise
-        self.provenance.append({"source": "geckoterminal", "endpoint": "/tokens/{mint}/pools",
+        self.provenance.append({"source": "geckoterminal", "endpoint": "/tokens/{mint}",
                                 "cached": False, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
-        return parse_pools(data, mint_address)
+        return parse_gt_public_info(data)
 
 
 def parse_pools(payload, mint_address):
@@ -1124,7 +1194,8 @@ def chart_stats(prices):
 
 def risk_flags(snapshot, mint_info, stats, pools=None, total_pool_reserve_usd=None,
                extensions=None, concentration=None, creator=None, metadata=None, now_ts=None,
-               exit_slippage=None, gt_info=None, authority_details=None, pools_checked=False):
+               exit_slippage=None, gt_info=None, authority_details=None, pools_checked=False,
+               sell_simulation=None):
     """Transparent, rule-based flags. Each dict: level/title/detail."""
     flags = []
 
@@ -1393,6 +1464,15 @@ def risk_flags(snapshot, mint_info, stats, pools=None, total_pool_reserve_usd=No
         add("medium", "Token metadata is mutable",
             f"Update authority {metadata.get('update_authority')} can change name/symbol/URI after launch.")
 
+    # --- Sell-route simulation (Jupiter swap tx simulated on RPC) ---
+    if sell_simulation and sell_simulation.get("status") == "ok":
+        if sell_simulation.get("ok"):
+            add("info", "Sell-route simulation succeeded",
+                f"A simulated ${sell_simulation.get('amount_usd_target', 1000):,.0f} Jupiter sell from the largest holder executed in simulation (units consumed {sell_simulation.get('units_consumed')}).")
+        else:
+            add("medium", "Sell-route simulation reverted",
+                f"Simulated Jupiter sell failed: {sell_simulation.get('err')} — possible transfer block/honeypot; investigate before buying.")
+
     # --- GeckoTerminal intel (keyed CoinGecko onchain info) ---
     if gt_info:
         if gt_info.get("is_honeypot"):
@@ -1445,6 +1525,19 @@ def risk_score(flags):
     return score, band
 
 
+def parse_gt_public_info(payload):
+    """GT intel from GeckoTerminal's public token endpoint (keyless)."""
+    attrs = (((payload or {}).get("data") or {}).get("attributes") or {})
+    is_honeypot = attrs.get("is_honeypot")
+    return {
+        "gt_score": _to_float(attrs.get("gt_score")),
+        "is_honeypot": is_honeypot if isinstance(is_honeypot, bool) else None,
+        "developer_holding_percentage": _to_float(attrs.get("developer_holding_percentage")),
+        "holders": attrs.get("holders") if isinstance(attrs.get("holders"), (int, float)) else None,
+        "source": "GeckoTerminal public API",
+    }
+
+
 def parse_gt_info(payload):
     """GeckoTerminal intel from CoinGecko onchain token info (keyed path)."""
     attrs = (((payload or {}).get("data") or {}).get("attributes") or {})
@@ -1454,6 +1547,7 @@ def parse_gt_info(payload):
         "is_honeypot": is_honeypot if isinstance(is_honeypot, bool) else None,
         "developer_holding_percentage": _to_float(attrs.get("developer_holding_percentage")),
         "holders": attrs.get("holders") if isinstance(attrs.get("holders"), (int, float)) else None,
+        "source": "CoinGecko onchain info",
     }
 
 
@@ -1465,7 +1559,7 @@ class JupiterClient:
     def __init__(self):
         self.provenance = []
 
-    def quote(self, input_mint, output_mint, amount_raw):
+    def quote_raw(self, input_mint, output_mint, amount_raw):
         params = {
             "inputMint": input_mint,
             "outputMint": output_mint,
@@ -1481,7 +1575,27 @@ class JupiterClient:
             raise
         self.provenance.append({"source": "jupiter", "endpoint": "/quote", "cached": False,
                                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
-        return parse_jupiter_quote(payload)
+        return payload
+
+    def quote(self, input_mint, output_mint, amount_raw):
+        return parse_jupiter_quote(self.quote_raw(input_mint, output_mint, amount_raw))
+
+    def swap_transaction(self, quote_payload, user_pubkey):
+        """Build the unsigned Jupiter swap transaction (base64) for simulation."""
+        try:
+            resp = http_json(
+                f"{self.BASE}/swap", method="POST",
+                body={"quoteResponse": quote_payload, "userPublicKey": user_pubkey,
+                      "wrapAndUnwrapSol": True},
+                timeout=10, retries=0,
+            )
+        except ApiError:
+            self.provenance.append({"source": "jupiter", "endpoint": "/swap", "cached": False,
+                                    "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+            raise
+        self.provenance.append({"source": "jupiter", "endpoint": "/swap", "cached": False,
+                                "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        return resp.get("swapTransaction") if isinstance(resp, dict) else None
 
 
 def parse_jupiter_quote(payload):
@@ -1491,6 +1605,77 @@ def parse_jupiter_quote(payload):
         "price_impact_pct": _to_float(payload.get("priceImpactPct")),
         "route_steps": len(payload.get("routePlan") or []),
     }
+
+
+def parse_simulation_result(payload):
+    value = (((payload or {}).get("result") or {}).get("value") or {})
+    err = value.get("err") if isinstance(value, dict) else None
+    return {"ok": err is None, "err": str(err) if err else None,
+            "units_consumed": value.get("unitsConsumed") if isinstance(value, dict) else None}
+
+
+def _parse_funding_source(tx, payer):
+    """First incoming SOL transfer to payer in a jsonParsed transaction."""
+    meta = (tx or {}).get("meta") or {}
+    message = ((tx or {}).get("transaction") or {}).get("message") or {}
+
+    def scan(instructions):
+        for ix in instructions or []:
+            parsed = (ix or {}).get("parsed") or {}
+            if parsed.get("type") == "transfer":
+                info = parsed.get("info") or {}
+                if info.get("destination") == payer:
+                    return {"funding_source": info.get("source"),
+                            "funding_lamports": info.get("lamports"),
+                            "funding_at": tx.get("blockTime")}
+        return {}
+
+    found = scan(message.get("instructions"))
+    if not found:
+        for group in meta.get("innerInstructions") or []:
+            found = scan((group or {}).get("instructions"))
+            if found:
+                break
+    return found or {}
+
+
+def _sell_simulation(report, sol_client):
+    """Simulate a $1,000 Jupiter sell from the largest holder (sigVerify off).
+
+    Detects sell-side transfer blocks/honeypots that quotes alone miss.
+    Best-effort: any failure returns {"status": "unavailable", ...}.
+    """
+    snap = report.get("snapshot") or {}
+    mint_block = report.get("mint") or {}
+    price = _to_float(snap.get("price_usd"))
+    mint = snap.get("solana_mint")
+    decimals = mint_block.get("decimals")
+    accounts = report.get("largest_accounts") or []
+    holder = accounts[0] if accounts else {}
+    owner = holder.get("owner")
+    holder_ui = _to_float(holder.get("ui_amount"))
+    if not price or not mint or decimals is None or not owner:
+        return {"status": "unavailable",
+                "note": "needs price, mint decimals and a largest-holder owner"}
+    try:
+        target_ui = 1000.0 / price
+        if holder_ui:
+            target_ui = min(target_ui, holder_ui * 0.25)
+        amount_raw = int(target_ui * (10 ** int(decimals)))
+        if amount_raw < 1:
+            return {"status": "unavailable", "note": "sell amount below 1 raw unit"}
+        jup = JupiterClient()
+        quote_payload = jup.quote_raw(mint, SOL_MINT, amount_raw)
+        tx_b64 = jup.swap_transaction(quote_payload, owner)
+        if not tx_b64:
+            return {"status": "unavailable", "note": "Jupiter returned no swap transaction"}
+        sim = sol_client.rpc("simulateTransaction",
+                             [tx_b64, {"sigVerify": False, "replaceRecentBlockhash": True}])
+        parsed = parse_simulation_result(sim)
+        return {"status": "ok", "amount_usd_target": 1000, "holder": owner,
+                "price_impact_pct": _to_float(quote_payload.get("priceImpactPct")), **parsed}
+    except Exception as exc:
+        return {"status": "unavailable", "note": f"{type(exc).__name__}: {exc}"}
 
 
 def jupiter_quote_for_trade(report, trade_size_usd):
@@ -1750,7 +1935,7 @@ def build_report(query, cg_client, sol_client, days=7):
         "notes": [],
         "sources": [],
     }
-    gt_prov, jup_prov = [], []
+    gt_prov, jup_prov, gtinfo_prov = [], [], []
     _cg_prov_start = len(getattr(cg_client, "provenance", []) or [])
     _sol_prov_start = len(getattr(sol_client, "provenance", []) or [])
     snapshot = {}
@@ -1954,12 +2139,17 @@ def build_report(query, cg_client, sol_client, days=7):
             return pools, source, notes, checked, gt_prov
 
         def _task_gt_info():
-            if not cg_client.api_key:
-                return None, []
+            notes = []
+            if cg_client.api_key:
+                try:
+                    return parse_gt_info(cg_client.onchain_token_info("solana", mint_address)), [], []
+                except ApiError as exc:
+                    notes.append(f"CoinGecko token info unavailable ({exc}); trying GeckoTerminal public API.")
+            gt_client = GeckoTerminalClient()
             try:
-                return parse_gt_info(cg_client.onchain_token_info("solana", mint_address)), []
+                return gt_client.token_info(mint_address), notes, gt_client.provenance
             except ApiError as exc:
-                return None, [f"CoinGecko token info (GT intel) unavailable: {exc}"]
+                return None, notes + [f"GeckoTerminal token info unavailable: {exc}"], gt_client.provenance
 
         def _task_exit_slippage():
             snap_now = report.get("snapshot") or {}
@@ -2029,7 +2219,7 @@ def build_report(query, cg_client, sol_client, days=7):
                 report["pools_source"] = pools_source
                 report["total_pool_reserve_usd"] = sum(p["reserve_usd"] or 0 for p in report["pools"])
                 report["sources"].append(f"Top pools via {pools_source}")
-            gt_info, gt_notes = _await(fut_gt, lambda: (None, []), "gt_info")
+            gt_info, gt_notes, gtinfo_prov = _await(fut_gt, lambda: (None, [], []), "gt_info")
             report["gt_info"] = gt_info
             report["notes"].extend(gt_notes)
             exit_slippage, exit_notes, jup_prov = _await(
@@ -2038,6 +2228,12 @@ def build_report(query, cg_client, sol_client, days=7):
             report["notes"].extend(exit_notes)
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
+
+    # Sell-route simulation (post-gather, best-effort): needs largest holder.
+    try:
+        report["sell_simulation"] = _sell_simulation(report, sol_client)
+    except Exception as exc:
+        report["sell_simulation"] = {"status": "unavailable", "note": f"{type(exc).__name__}: {exc}"}
 
     flags = risk_flags(
         snapshot,
@@ -2053,6 +2249,7 @@ def build_report(query, cg_client, sol_client, days=7):
         gt_info=report.get("gt_info"),
         authority_details=report.get("authority_details"),
         pools_checked=report.get("pools_checked", False),
+        sell_simulation=report.get("sell_simulation"),
     )
     score, band = risk_score(flags)
     report["flags"] = flags
@@ -2074,8 +2271,14 @@ def build_report(query, cg_client, sol_client, days=7):
     report["provenance"] = (
         list(getattr(cg_client, "provenance", []) or [])[_cg_prov_start:]
         + list(getattr(sol_client, "provenance", []) or [])[_sol_prov_start:]
-        + list(gt_prov or []) + list(jup_prov or [])
+        + list(gt_prov or []) + list(jup_prov or []) + list(gtinfo_prov or [])
     )[-100:]  # per-report slice: never ship the server's whole history
+    _stale = getattr(cg_client, "_stale_hits", []) or []
+    if _stale:
+        report["notes"].append(
+            f"Stale cached CoinGecko data served for: {', '.join(sorted(set(_stale)))} "
+            "(live fetch failed; values may be minutes old — see provenance timestamps)."
+        )
     report["narrative"] = build_narrative(report)
     return report
 
@@ -2400,6 +2603,7 @@ def render_markdown(report):
                     f"(creation tx {creator.get('creation_signature') or 'n/a'}), "
                     f"{creator.get('deployer_tx_count_observed')} signer txs observed"
                     f"{' (capped page)' if creator.get('capped') else ''}"
+                    + (f", funded by `{creator['funding_source']}`" if creator.get("funding_source") else "")
                 )
             else:
                 lines.append(f"- Creator fingerprint: unknown — {creator.get('note') or 'creation tx not traceable within RPC caps'}")
@@ -2425,6 +2629,12 @@ def render_markdown(report):
                 f"- Jupiter exit check (${exit_info.get('amount_usd')} sell): price impact "
                 f"{exit_info.get('price_impact_pct')}% · below-spot gap {exit_info.get('gap_pct')}% · "
                 f"route steps {exit_info.get('route_steps')}"
+            )
+        sell_info = report.get("sell_simulation") or {}
+        if sell_info.get("status") == "ok":
+            lines.append(
+                f"- Sell simulation (Jupiter): {'succeeded' if sell_info.get('ok') else 'REVERTED (' + str(sell_info.get('err')) + ')'} "
+                f"for a ${sell_info.get('amount_usd_target', 1000):,.0f} sell from largest holder `{sell_info.get('holder')}`"
             )
         for label, detail in (report.get("authority_details") or {}).items():
             lines.append(f"- {label} authority is an SPL multisig: {detail.get('m')}-of-{detail.get('n')} signers required")

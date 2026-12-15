@@ -34,6 +34,7 @@ from diligence import (
     build_wallet_report,
     evaluate_alerts,
     evaluate_price_guard,
+    http_json,
     jupiter_quote_for_trade,
     render_compare_markdown,
     render_markdown,
@@ -57,7 +58,15 @@ def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def run_watch(query, cg, sol, *, days, interval, max_checks, log_path="watch-events.jsonl"):
+def _post_webhook(url, query, alerts):
+    """POST watch alerts to a webhook (Discord-compatible `content` field)."""
+    text = "\n".join([f"⚠ Token watch alert: {query}"] + [f"- {a}" for a in alerts])
+    return http_json(url, method="POST",
+                     body={"content": text, "text": text, "alerts": list(alerts), "query": query},
+                     timeout=10, retries=1)
+
+
+def run_watch(query, cg, sol, *, days, interval, max_checks, log_path="watch-events.jsonl", webhook_url=None):
     """Poll build_report on an interval; print + log alerts. Ctrl+C stops."""
     cg.cache_ttl = 0  # monitor must see fresh prices, not cache
     prev = None
@@ -80,6 +89,11 @@ def run_watch(query, cg, sol, *, days, interval, max_checks, log_path="watch-eve
                   flush=True)
             for alert in alerts:
                 print(f"  ALERT: {alert}", flush=True)
+            if webhook_url and alerts:
+                try:
+                    _post_webhook(webhook_url, query, alerts)
+                except Exception as exc:
+                    print(f"[watch] webhook failed: {exc}", file=sys.stderr, flush=True)
             with open(log_path, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps({"ts": _now(), "query": query, "checks": checks,
                                      "alerts": alerts, "score": report.get("score"),
@@ -129,6 +143,8 @@ def main(argv=None):
     parser.add_argument("--interval", type=int, default=60, help="Watch poll interval seconds (default 60)")
     parser.add_argument("--max-checks", type=int, default=0,
                         help="Watch: stop after N checks (default 0 = run until Ctrl+C)")
+    parser.add_argument("--webhook-url", default=os.environ.get("WATCH_WEBHOOK_URL"),
+                        help="Watch: POST alerts to this webhook URL (Discord-compatible; else WATCH_WEBHOOK_URL env)")
     parser.add_argument("--api-key", default=os.environ.get("COINGECKO_API_KEY"),
                         help="CoinGecko API key (else COINGECKO_API_KEY env / .env)")
     parser.add_argument("--rpc-url", default=os.environ.get("SOLANA_RPC_URL", DEFAULT_RPC_URL),
@@ -157,7 +173,8 @@ def main(argv=None):
 
     if args.watch:
         return run_watch(args.query[0], cg, sol, days=args.days,
-                         interval=max(args.interval, 1), max_checks=args.max_checks)
+                         interval=max(args.interval, 1), max_checks=args.max_checks,
+                         webhook_url=args.webhook_url)
 
     if not args.sample:
         print("Fetching CoinGecko + Solana data (public limits: ~2-15s)…", file=sys.stderr)

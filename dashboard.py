@@ -362,6 +362,19 @@ document.querySelectorAll('form.search-form, form.wallet-form').forEach(function
     if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
   });
 });
+var cw = document.getElementById('connect-wallet');
+if (cw) {
+  cw.addEventListener('click', async function () {
+    var provider = (window.phantom && window.phantom.solana) || window.solana;
+    if (!provider) { alert('No Solana wallet detected — install Phantom to auto-fill your address.'); return; }
+    try {
+      var r = await provider.connect();
+      var key = String((r.publicKey && r.publicKey.toString()) || '');
+      var input = document.querySelector('form.wallet-form input[name="address"]');
+      if (input && key) { input.value = key; }
+    } catch (e) { /* user rejected or wallet locked: paste manually instead */ }
+  });
+}
 </script>
 """
 
@@ -486,7 +499,10 @@ def render_dashboard(report):
             deep_parts.append(
                 f"<h3>Creator fingerprint</h3><p>Minted by <code>{esc(creator.get('deployer'))}</code> "
                 f"({esc(creator.get('deployer_tx_count_observed'))} signer txs observed"
-                f"{' (capped)' if creator.get('capped') else ''})</p>"
+                f"{' (capped)' if creator.get('capped') else ''})"
+                + (f" · funded by <code>{esc(creator.get('funding_source'))}</code>"
+                   if creator.get("funding_source") else "")
+                + "</p>"
             )
         else:
             deep_parts.append(f"<details><summary><b>Creator fingerprint — unknown</b></summary><p class='muted'>{esc(creator.get('note'))}</p></details>")
@@ -513,6 +529,13 @@ def render_dashboard(report):
             f"<h3>Jupiter exit check (${esc(exit_info.get('amount_usd'))} sell)</h3><p>Price impact "
             f"<b>{esc(exit_info.get('price_impact_pct'))}%</b> · below-spot gap <b>{esc(exit_info.get('gap_pct'))}%</b> · "
             f"route steps <b>{esc(exit_info.get('route_steps'))}</b></p>"
+        )
+    sell_info = report.get("sell_simulation") or {}
+    if sell_info.get("status") == "ok":
+        deep_parts.append(
+            f"<h3>Sell simulation</h3><p>{'✓ succeeded' if sell_info.get('ok') else '⚠ REVERTED: ' + esc(sell_info.get('err'))} "
+            f"— simulated ${esc(sell_info.get('amount_usd_target', 1000))} Jupiter sell from largest holder "
+            f"<code>{esc(sell_info.get('holder'))}</code></p>"
         )
     for label, detail in (report.get("authority_details") or {}).items():
         deep_parts.append(f"<p><b>{esc(label)} authority</b> is an SPL multisig: {esc(detail.get('m'))}-of-{esc(detail.get('n'))} signers</p>")
@@ -651,6 +674,7 @@ def render_dashboard(report):
 <form class="search-form wallet-form" method="GET" action="/wallet">
 <input name="address" size="28" placeholder="Wallet address" aria-label="Wallet address" required>
 <button type="submit">Wallet check</button>
+<button type="button" id="connect-wallet">Connect Phantom</button>
 </form>
 <form class="search-form" method="GET" action="/compare">
 <input name="q" size="26" placeholder="Compare: bonk, jup" aria-label="Compare tokens">
@@ -664,7 +688,7 @@ def render_dashboard(report):
 <div>
 <div class="hero-head">{avatar_html}<div>
 <h1>{esc(title)}</h1>
-<div class="muted">Solana token due-diligence · <a href="/report?q=jupiter-exchange-solana&amp;days=7">JUP</a> · <a href="/report?q=solana&amp;days=7">SOL</a> · <a href="/report?q=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN&amp;days=7">JUP by mint</a> · <a href="{'/report?demo=1&amp;q=jupiter-exchange-solana&amp;quoted_price=0.24&amp;trade_usd=1000' if _is_sample else '/report?q=jupiter-exchange-solana&amp;quoted_price=0.24&amp;trade_usd=1000'}">Price-guard demo</a> · <a href="/report?demo=1">Offline demo</a></div>
+<div class="muted">Solana token due-diligence · <a href="/report?q=jupiter-exchange-solana&amp;days=7">JUP</a> · <a href="/report?q=solana&amp;days=7">SOL</a> · <a href="/report?q=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN&amp;days=7">JUP by mint</a> · <a href="{'/report?demo=1&amp;q=jupiter-exchange-solana&amp;quoted_price=0.24&amp;trade_usd=1000' if _is_sample else '/report?q=jupiter-exchange-solana&amp;quoted_price=0.24&amp;trade_usd=1000'}">Price-guard demo</a> · <a href="/report?demo=1">Offline demo</a> · <a href="/scan">Scan trending</a></div>
 </div></div>
 <div class="price-big">{_fmt_usd(snap.get('price_usd'))} <span class="pill {move_class}">{move_text} 24h</span></div>
 {links_html}{trending_html}

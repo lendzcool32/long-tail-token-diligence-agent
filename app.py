@@ -91,6 +91,67 @@ def _trending_chips(cache, ttl=300):
     return cache.get("items") or []
 
 
+def _scan_rows(sol_client):
+    """Trending + new Solana pools with quick mint/freeze authority flags."""
+    from datetime import datetime, timezone
+
+    pools = []
+    seen = set()
+    for endpoint in ("trending_pools?page=1&limit=12", "new_pools?page=1&limit=12"):
+        try:
+            data = _http_retry_twice(
+                f"https://api.geckoterminal.com/api/v2/networks/solana/{endpoint}")
+        except Exception:
+            continue
+        for entry in data.get("data") or []:
+            rel = ((entry.get("relationships") or {}).get("base_token") or {}).get("data") or {}
+            mint = (rel.get("id") or "").rsplit("_", 1)[-1]
+            if not mint or mint in seen:
+                continue
+            seen.add(mint)
+            attrs = entry.get("attributes") or {}
+            pools.append({
+                "mint": mint,
+                "name": attrs.get("name") or mint[:6],
+                "reserve_usd": attrs.get("reserve_in_usd"),
+                "volume24h_usd": (attrs.get("volume_usd") or {}).get("h24")
+                if isinstance(attrs.get("volume_usd"), dict) else None,
+                "created_at": attrs.get("pool_created_at"),
+            })
+    pools.sort(key=lambda p: float(p["reserve_usd"] or 0), reverse=True)
+    rows = []
+    now_ts = datetime.now(timezone.utc).timestamp()
+    for pool in pools[:10]:
+        try:
+            info = sol_client.mint_info(pool["mint"])
+        except Exception:
+            info = {}
+        if info.get("authorities_unknown"):
+            auth_txt = "authorities unknown"
+        elif not info.get("exists"):
+            auth_txt = "no mint data"
+        else:
+            bits = ["mint ACTIVE" if info.get("mint_authority") else "mint revoked",
+                    "freeze ACTIVE" if info.get("freeze_authority") else "freeze revoked"]
+            auth_txt = " · ".join(bits)
+        age_txt = "n/a"
+        if pool.get("created_at"):
+            try:
+                _ts = datetime.fromisoformat(str(pool["created_at"]).replace("Z", "+00:00")).timestamp()
+                age_days = max(0.0, (now_ts - _ts) / 86400)
+                age_txt = f"{age_days:.1f}d" if age_days >= 1 else "<1d"
+            except ValueError:
+                pass
+        rows.append(
+            f"<tr><td><a href='/report?q={quote(pool['mint'])}'>{html_mod.escape(str(pool['name']))}</a>"
+            f"<br><code>{html_mod.escape(pool['mint'][:8])}…</code></td>"
+            f"<td>${html_mod.escape(str(pool['reserve_usd']))}</td>"
+            f"<td>${html_mod.escape(str(pool['volume24h_usd']))}</td><td>{age_txt}</td>"
+            f"<td>{html_mod.escape(auth_txt)}</td></tr>"
+        )
+    return "".join(rows)
+
+
 def make_handler(cg_client, sol_client, public_base=None):
     trending_cache = {"at": 0, "items": []}
 
@@ -231,9 +292,7 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 _cgc, _solc = _fresh_clients()
                 try:
                     reports = build_compare(queries, _cgc, _solc, days=days_c)
-                    for _i, _r in enumerate(reports):
-                        if _r.get("error") and queries[_i].strip().lower() in ("jupiter-exchange-solana", "jup"):
-                            reports[_i] = sample_report()  # labelled SAMPLE row, never a bare ERROR
+                    # No fixture substitution in compare: rows are live or labelled errors.
                 except Exception as exc:
                     self._error_page(raw_q, exc, status=502)
                     return
@@ -301,6 +360,26 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                     self._error_page(address, exc)
                     return
                 self._send(render_wallet_dashboard(wallet_report))
+                return
+            if path == "/scan":
+                _cg2, _sol2 = _fresh_clients()
+                _rows = _scan_rows(_sol2)
+                self._send(
+                    "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+                    "<title>Trending scan — Token due-diligence</title>"
+                    "<style>body{font-family:system-ui;background:#050304;color:#f3ecec;margin:0}"
+                    "main{max-width:1000px;margin:0 auto;padding:24px}"
+                    "table{border-collapse:collapse;width:100%}th,td{padding:8px;border-bottom:1px solid rgba(255,255,255,.1);text-align:left}"
+                    "code{color:#fbbf24;font-size:12px} a{color:#7dd3fc}"
+                    ".card{background:linear-gradient(145deg,rgba(255,255,255,.07),rgba(255,255,255,.02));"
+                    "border:1px solid rgba(255,255,255,.1);border-radius:14px;padding:16px}</style></head><body><main>"
+                    "<p><a href='/'>← Token check</a></p>"
+                    "<section class='card'><h2>Trending + new Solana pools — authority quick-check</h2>"
+                    "<table><thead><tr><th>Pool</th><th>Reserves</th><th>24h volume</th><th>Age</th><th>Mint authorities</th></tr></thead>"
+                    f"<tbody>{_rows or '<tr><td colspan=5>Pool feeds unavailable right now (rate limit) — try again shortly.</td></tr>'}</tbody></table>"
+                    "<p>Data by GeckoTerminal/CoinGecko · authorities via Solana RPC · click a pool for the full report.</p>"
+                    "</section></main></body></html>"
+                )
                 return
             if path in ("/", "/report"):
                 try:

@@ -933,6 +933,46 @@ class TestWalletTruncation(unittest.TestCase):
         self.assertTrue(rep["truncated"])
 
 
+class TestFundingSimAndGtParsers(unittest.TestCase):
+    def test_funding_source_parser(self):
+        tx = {"blockTime": 1700000000, "meta": {},
+              "transaction": {"message": {"instructions": [
+                  {"parsed": {"type": "transfer", "info": {
+                      "source": "Funder111", "destination": "Deployer111", "lamports": 5000}}}]}}}
+        found = diligence._parse_funding_source(tx, "Deployer111")
+        self.assertEqual(found["funding_source"], "Funder111")
+        self.assertEqual(found["funding_lamports"], 5000)
+        self.assertEqual(diligence._parse_funding_source(tx, "SomeoneElse"), {})
+
+    def test_simulation_parser(self):
+        ok = diligence.parse_simulation_result({"result": {"value": {"err": None, "unitsConsumed": 1234}}})
+        self.assertTrue(ok["ok"])
+        self.assertEqual(ok["units_consumed"], 1234)
+        bad = diligence.parse_simulation_result({"result": {"value": {"err": {"InstructionError": [0, "Custom"]}}}})
+        self.assertFalse(bad["ok"])
+
+    def test_gt_public_info_parser(self):
+        info = diligence.parse_gt_public_info({"data": {"attributes": {
+            "gt_score": 75.6, "is_honeypot": False, "developer_holding_percentage": 3.5, "holders": 999}}})
+        self.assertEqual(info["gt_score"], 75.6)
+        self.assertEqual(info["source"], "GeckoTerminal public API")
+
+    def test_webhook_payload(self):
+        import agent as agent_mod
+
+        captured = {}
+
+        def fake_http_json(url, **kw):
+            captured["url"] = url
+            captured["body"] = kw.get("body")
+            return {"ok": True}
+
+        with mock.patch.object(agent_mod, "http_json", fake_http_json):
+            agent_mod._post_webhook("https://example.invalid/hook", "BONK", ["PRICE +12%"])
+        self.assertIn("PRICE +12%", captured["body"]["content"])
+        self.assertEqual(captured["body"]["alerts"], ["PRICE +12%"])
+
+
 class TestWalletHoldings(unittest.TestCase):
     def test_sums_duplicate_mint_accounts(self):
         class FakeWalletSolana(SolanaClient):
