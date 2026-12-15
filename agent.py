@@ -35,7 +35,9 @@ from diligence import (
     evaluate_alerts,
     evaluate_price_guard,
     http_json,
+    investigate,
     jupiter_quote_for_trade,
+    summarize_transaction,
     render_compare_markdown,
     render_markdown,
 )
@@ -131,6 +133,10 @@ def main(argv=None):
                         help="Trade size USD for --price-guard (default 1000)")
     parser.add_argument("--side", choices=["buy", "sell"], default="buy",
                         help="Trade side for --price-guard (default buy)")
+    parser.add_argument("--tx", default=None, metavar="SIGNATURE",
+                        help="Transaction forensics: summarize one transaction signature and exit")
+    parser.add_argument("--investigate", default=None, metavar="QUESTION",
+                        help="Ask the investigator about the token report (evidence-based answer)")
     parser.add_argument("--compare", action="store_true",
                         help="Compare all queries side-by-side (needs >= 2 queries)")
     parser.add_argument("--days", type=int, default=7, help="Market-chart window in days (default 7)")
@@ -157,8 +163,10 @@ def main(argv=None):
         parser.error("--wallet cannot be combined with query/--compare/--watch/--sample")
     if args.sample and (args.query or args.compare or args.watch):
         parser.error("--sample cannot be combined with query/--compare/--watch")
-    if not args.wallet and not args.sample and not args.query:
-        parser.error("query required (or use --wallet ADDRESS / --sample)")
+    if args.tx and (args.query or args.wallet or args.sample or args.compare or args.watch):
+        parser.error("--tx cannot be combined with query/--wallet/--sample/--compare/--watch")
+    if not args.wallet and not args.sample and not args.tx and not args.query:
+        parser.error("query required (or use --wallet ADDRESS / --sample / --tx SIG)")
     if args.compare and len(args.query) < 2:
         parser.error("--compare needs at least 2 queries")
     if not args.compare and len(args.query) > 1:
@@ -170,6 +178,29 @@ def main(argv=None):
 
     cg = CoingeckoClient(api_key=args.api_key, cache_dir=args.cache_dir or None)
     sol = SolanaClient(rpc_url=args.rpc_url)
+
+    if args.tx:
+        try:
+            _tx = sol.rpc(
+                "getTransaction",
+                [args.tx, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 1}],
+            ).get("result")
+        except ApiError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if not _tx:
+            print(f"error: transaction not found: {args.tx}", file=sys.stderr)
+            return 2
+        _s = summarize_transaction(_tx)
+        print(f"Transaction {args.tx}")
+        print(f"Slot: {_s['slot']} · Block time: {_s['block_time']} · Fee payer: {_s['fee_payer']}")
+        print(f"Fee: {_s['fee_lamports']} lamports · Error: {_s['error'] or 'none'}")
+        print(f"Programs: {', '.join(_s['programs'])}")
+        for _t in _s["system_transfers"]:
+            print(f"Transfer: {_t['lamports']} lamports {_t['source']} -> {_t['destination']}")
+        for _c in _s["token_balance_changes"]:
+            print(f"Token change: {_c['account']} {_c['mint']}: {_c['pre_ui']} -> {_c['post_ui']} (Δ {_c['delta_ui']})")
+        return 0
 
     if args.watch:
         return run_watch(args.query[0], cg, sol, days=args.days,
@@ -239,6 +270,10 @@ def main(argv=None):
                  f"Adverse deviation {_gv(_g['deviation_pct'])}% · Est. impact {_gv(_g['estimated_impact_pct'])}% · "
                  f"Max safe trade ${_gv(_g['max_safe_trade_usd'])}\n\n"
                  + "\n".join(f"- {r}" for r in _g["reasons"]) + "\n")
+
+    if args.investigate and isinstance(payload, dict):
+        text += (f"\n## Investigator\nQ: {args.investigate}\n"
+                 f"{investigate(payload, args.investigate)}\n")
 
     print(text)
     if args.out:

@@ -973,6 +973,95 @@ class TestFundingSimAndGtParsers(unittest.TestCase):
         self.assertEqual(captured["body"]["alerts"], ["PRICE +12%"])
 
 
+class TestAdvancedEngines(unittest.TestCase):
+    def test_cluster_and_bundle(self):
+        accounts = [
+            {"owner": "W1", "ui_amount": 100.0, "funding_source": "FunderX"},
+            {"owner": "W2", "ui_amount": 100.0, "funding_source": "FunderX"},
+            {"owner": "W3", "ui_amount": 50.0, "funding_source": "OtherFunder"},
+        ]
+        clusters = diligence.cluster_by_funder(accounts, 1000.0)
+        self.assertEqual(len(clusters["clusters"]), 1)
+        self.assertEqual(clusters["insider_share_pct"], 20.0)
+        acquired = [("W1", 100.0, 1000), ("W2", 100.0, 1060), ("W3", 50.0, 5000)]
+        bundled = diligence.bundled_share(acquired, 1000.0, window_seconds=120)
+        self.assertEqual(bundled["share_pct"], 20.0)
+        self.assertEqual(sorted(bundled["wallets"]), ["W1", "W2"])
+
+    def test_stress_patterns_timeline_investigate(self):
+        report = {
+            "query": "test-coin",
+            "snapshot": {"name": "Test", "symbol": "TST", "price_usd": 2.0,
+                         "market_cap_usd": 100000.0, "fdv_usd": 500000.0,
+                         "ath_usd": 10.0, "ath_date": "2024-06-01T00:00:00Z"},
+            "mint": {"exists": True, "mint_authority": "Auth111", "freeze_authority": None},
+            "pools": [{"name": "TST / SOL", "reserve_usd": 200000.0, "volume24h_usd": 1000.0,
+                       "created_at": "2024-06-02T00:00:00Z"}],
+            "total_pool_reserve_usd": 200000.0,
+            "largest_accounts": [
+                {"address": "T1", "owner": "W1", "ui_amount": 10000.0, "classification": "wallet"},
+                {"address": "T2", "owner": "W2", "ui_amount": 5000.0, "classification": "wallet"},
+            ],
+            "concentration": {"top10_pct": 40.0, "wallet_top10_pct": 30.0},
+            "wallet_clusters": {"insider_share_pct": 30.0, "clusters": []},
+            "creator": {"known": True, "deployer": "Deployer111", "creation_block_time": 1717200000},
+            "metadata": {"exists": True, "is_mutable": True, "update_authority": "Upd111"},
+            "flags": [{"level": "high", "title": "Freeze authority still active", "detail": "x"}],
+            "score": 55, "band": "High",
+            "data_completeness": {"sections_present": 4, "sections_total": 6, "missing": []},
+        }
+        stress = diligence.liquidity_stress(report)
+        self.assertEqual(stress["depth_token_side_usd"], 100000.0)
+        scen5 = [s for s in stress["scenarios"] if s["sellers"] == "top5 wallets"][0]
+        # sell 15000 ui * $2 = $30k into $100k token-side depth -> 23.08%
+        self.assertAlmostEqual(scen5["est_impact_pct"], 23.08, places=2)
+        pats = diligence.scam_patterns(report)
+        names = {p["name"] for p in pats["patterns"] if p["matched"]}
+        self.assertIn("Authority-retained launch", names)
+        self.assertIn("Mutable metadata", names)
+        self.assertIn("Dilution overhang", names)
+        timeline = diligence.token_timeline(report)
+        self.assertEqual(timeline[0]["label"], "Token created")
+        self.assertEqual(timeline[-1]["label"], "First tracked pool")
+        ans = diligence.investigate(report, "Who created this and who funded them?")
+        self.assertIn("Deployer111", ans)
+        ans2 = diligence.investigate(report, "Why is this dangerous?")
+        self.assertIn("Freeze authority", ans2)
+
+    def test_summarize_transaction_and_funding_create_account(self):
+        tx = {
+            "slot": 123, "blockTime": 1700000000,
+            "meta": {"fee": 5000, "feePayer": "Payer111", "err": None,
+                     "preTokenBalances": [{"accountIndex": 0, "mint": "MintA",
+                                           "uiTokenAmount": {"uiAmount": 10.0}}],
+                     "postTokenBalances": [{"accountIndex": 0, "mint": "MintA",
+                                            "uiTokenAmount": {"uiAmount": 25.0}}],
+                     "innerInstructions": []},
+            "transaction": {"message": {"accountKeys": ["Payer111", "ProgA111"],
+                                        "instructions": [
+                                            {"program": "system", "parsed": {
+                                                "type": "transfer",
+                                                "info": {"source": "Payer111",
+                                                         "destination": "Dest111",
+                                                         "lamports": 777}}}]}},
+        }
+        summary = diligence.summarize_transaction(tx)
+        self.assertEqual(summary["fee_payer"], "Payer111")
+        self.assertEqual(summary["programs"], ["system"])
+        self.assertEqual(summary["system_transfers"][0]["lamports"], 777)
+        self.assertEqual(summary["token_balance_changes"][0]["delta_ui"], 15.0)
+        # createAccount funding + self-transfer skip
+        tx2 = {"blockTime": 1700000001, "meta": {},
+               "transaction": {"message": {"instructions": [
+                   {"parsed": {"type": "transfer", "info": {
+                       "source": "Self111", "destination": "Self111", "lamports": 1}}},
+                   {"parsed": {"type": "createAccount", "info": {
+                       "source": "Creator111", "newAccount": "Self111", "lamports": 2039280}}},
+               ]}}}
+        found = diligence._parse_funding_source(tx2, "Self111")
+        self.assertEqual(found["funding_source"], "Creator111")
+
+
 class TestWalletHoldings(unittest.TestCase):
     def test_sums_duplicate_mint_accounts(self):
         class FakeWalletSolana(SolanaClient):

@@ -33,7 +33,9 @@ from diligence import (
     build_report,
     build_wallet_report,
     evaluate_price_guard,
+    investigate,
     jupiter_quote_for_trade,
+    summarize_transaction,
     looks_like_mint,
     render_compare_markdown,
     render_markdown,
@@ -101,6 +103,33 @@ TOOLS = [
             "required": ["address"],
         },
     },
+    {
+        "name": "analyze_transaction",
+        "description": "Transaction forensics: summarize one Solana transaction (fee payer, programs, system transfers, token balance changes).",
+        "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                        "idempotentHint": True, "openWorldHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "signature": {"type": "string", "description": "Transaction signature (base58)"},
+            },
+            "required": ["signature"],
+        },
+    },
+    {
+        "name": "ask_investigator",
+        "description": "Ask a grounded question about a token report (developer, clusters, liquidity, red flags). Answers cite only report evidence.",
+        "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                        "idempotentHint": True, "openWorldHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Token query (coin id, ticker, or mint)"},
+                "question": {"type": "string", "description": "Natural-language question about the token"},
+            },
+            "required": ["query", "question"],
+        },
+    },
 ]
 
 
@@ -151,7 +180,7 @@ def _clamp_days(v):
     return min(90, max(1, int(v)))
 
 
-def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
+def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None, tx_fn=None):
     """Pure-ish JSON-RPC dispatcher. Returns response dict or None (notification)."""
     if not isinstance(msg, dict):
         return {"jsonrpc": "2.0", "id": None,
@@ -294,6 +323,53 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
                              else "not evaluated")
                     lines.append(f"- {label}: uiAmount={h.get('ui_amount')} risk={verdict}")
                 return respond(_tool_result("\n".join(lines), wallet_report))
+            if name == "analyze_transaction":
+                sig = args.get("signature")
+                if not isinstance(sig, str) or not (32 <= len(sig.strip()) <= 128):
+                    return fail(-32602, "signature must be a base58 transaction signature string")
+                sig = sig.strip()
+                if tx_fn is not None:
+                    tx_payload = tx_fn(sig)
+                else:
+                    _c, s = clients()
+                    try:
+                        tx_payload = s.rpc(
+                            "getTransaction",
+                            [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 1}],
+                        ).get("result")
+                    except ApiError as exc:
+                        return respond(_tool_result(f"upstream API error: {exc}", is_error=True))
+                if not tx_payload:
+                    return respond(_tool_result(f"transaction not found: {sig}", is_error=True))
+                summary = summarize_transaction(tx_payload)
+                lines = [
+                    f"Transaction {sig}",
+                    f"Slot: {summary['slot']} · Block time: {summary['block_time']} · Fee payer: {summary['fee_payer']}",
+                    f"Fee: {summary['fee_lamports']} lamports · Error: {summary['error'] or 'none'}",
+                    f"Programs: {', '.join(summary['programs'])}",
+                ]
+                lines += [f"Transfer: {t['lamports']} lamports {t['source']} -> {t['destination']}"
+                          for t in summary["system_transfers"]]
+                lines += [f"Token change: {c['account']} {c['mint']}: {c['pre_ui']} -> {c['post_ui']} (Δ {c['delta_ui']})"
+                          for c in summary["token_balance_changes"]][:20]
+                return respond(_tool_result("\n".join(lines), summary))
+            if name == "ask_investigator":
+                _q_raw = args.get("query")
+                if not isinstance(_q_raw, str) or not _q_raw.strip() or len(_q_raw.strip()) > 200:
+                    return fail(-32602, "query must be a non-empty string (max 200 chars)")
+                question = args.get("question")
+                if not isinstance(question, str) or not question.strip() or len(question.strip()) > 500:
+                    return fail(-32602, "question must be a non-empty string (max 500 chars)")
+                if build_fn is not None:
+                    report = build_fn(_q_raw.strip(), 7)
+                else:
+                    c, s = clients()
+                    report = build_report(_q_raw.strip(), c, s, days=7)
+                answer = investigate(report, question.strip())
+                return respond(_tool_result(
+                    f"Q: {question.strip()}\nA: {answer}",
+                    {"question": question.strip(), "answer": answer,
+                     "score": report.get("score"), "band": report.get("band")}))
             return respond(_tool_result(f"unknown tool: {name}", is_error=True))
         return fail(-32601, f"method not found: {method}")
     except ApiError as exc:

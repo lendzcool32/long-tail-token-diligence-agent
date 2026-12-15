@@ -36,12 +36,15 @@ from diligence import (
     build_wallet_report,
     evaluate_price_guard,
     http_json,
+    investigate,
     jupiter_quote_for_trade,
     looks_like_mint,
     render_compare_markdown,
     render_markdown,
 )
 from solana_tx import build_unsigned_memo_tx
+
+_SCAN_CACHE = {"at": 0.0, "rows": ""}
 
 ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0a0a0a"/><rect x="2" y="2" width="60" height="60" rx="12" fill="none" stroke="#e11d48" stroke-width="3"/><path d="M18 34l9 9 19-20" fill="none" stroke="#e11d48" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
 
@@ -119,13 +122,20 @@ def _scan_rows(sol_client):
                 "created_at": attrs.get("pool_created_at"),
             })
     pools.sort(key=lambda p: float(p["reserve_usd"] or 0), reverse=True)
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _safe_info(pool):
+        try:
+            return pool["mint"], sol_client.mint_info(pool["mint"])
+        except Exception:
+            return pool["mint"], {}
+
+    with ThreadPoolExecutor(max_workers=5) as _ex:
+        _infos = dict(_ex.map(_safe_info, pools[:10]))
     rows = []
     now_ts = datetime.now(timezone.utc).timestamp()
     for pool in pools[:10]:
-        try:
-            info = sol_client.mint_info(pool["mint"])
-        except Exception:
-            info = {}
+        info = _infos.get(pool["mint"]) or {}
         if info.get("authorities_unknown"):
             auth_txt = "authorities unknown"
         elif not info.get("exists"):
@@ -145,8 +155,8 @@ def _scan_rows(sol_client):
         rows.append(
             f"<tr><td><a href='/report?q={quote(pool['mint'])}'>{html_mod.escape(str(pool['name']))}</a>"
             f"<br><code>{html_mod.escape(pool['mint'][:8])}…</code></td>"
-            f"<td>${html_mod.escape(str(pool['reserve_usd']))}</td>"
-            f"<td>${html_mod.escape(str(pool['volume24h_usd']))}</td><td>{age_txt}</td>"
+            f"<td>{('$' + format(float(pool['reserve_usd']), ',.0f')) if str(pool['reserve_usd']).replace('.', '', 1).isdigit() else 'n/a'}</td>"
+            f"<td>{('$' + format(float(pool['volume24h_usd']), ',.0f')) if str(pool['volume24h_usd']).replace('.', '', 1).isdigit() else 'n/a'}</td><td>{age_txt}</td>"
             f"<td>{html_mod.escape(auth_txt)}</td></tr>"
         )
     return "".join(rows)
@@ -236,6 +246,10 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                         jupiter_quote=jupiter_quote_for_trade(report, float(trade)))
                 except (TypeError, ValueError):
                     pass
+            _ask = (qs.get("ask") or [""])[0].strip()
+            if _ask:
+                report["investigator_question"] = _ask[:500]
+                report["investigator_answer"] = investigate(report, _ask)
             return query, days, report
 
         def do_GET(self):
@@ -363,7 +377,11 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 return
             if path == "/scan":
                 _cg2, _sol2 = _fresh_clients()
-                _rows = _scan_rows(_sol2)
+                if _SCAN_CACHE["rows"] and time.time() - _SCAN_CACHE["at"] < 60:
+                    _rows = _SCAN_CACHE["rows"]
+                else:
+                    _rows = _scan_rows(_sol2)
+                    _SCAN_CACHE.update({"at": time.time(), "rows": _rows})
                 self._send(
                     "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
                     "<title>Trending scan — Token due-diligence</title>"

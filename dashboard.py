@@ -13,6 +13,8 @@ import math
 import urllib.parse
 from datetime import datetime, timezone
 
+from diligence import SOL_MINT, USDC_MINT
+
 
 def esc(value):
     return html.escape("" if value is None else str(value), quote=True)
@@ -221,6 +223,8 @@ button{box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 6px 20px rgba(225,29,72,
 button:hover{transform:translateY(-1px)} button:disabled{opacity:.65;transform:none}
 .checking{position:fixed;inset:0;z-index:60;display:grid;place-items:center;background:rgba(4,2,3,.74);backdrop-filter:blur(7px)}
 .checking[hidden]{display:none!important}
+.beginner{margin-top:10px;padding:10px 12px;border-radius:12px;background:rgba(225,29,72,.10);border:1px solid rgba(225,29,72,.35);font-size:14px}
+.flag-explain{margin-top:5px;color:#a8a0a0;font-size:13px}.flag-explain summary{cursor:pointer;color:#7dd3fc}
 .more-tools{color:#a8a0a0;font-size:13px}.more-tools summary{cursor:pointer;padding:6px 0}
 .sample-banner{margin:0 0 14px;padding:12px 16px;border-radius:14px;border:1px solid rgba(225,29,72,.55);
 background:linear-gradient(145deg,rgba(225,29,72,.22),rgba(225,29,72,.06));font-weight:700;font-size:14px}
@@ -245,6 +249,16 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{ou
   .hero-head{flex-wrap:wrap}.meta-row{gap:12px}.meta-row>div{min-width:0}
   .topbar{flex-direction:column;align-items:flex-start}
 }
+/* Professional polish layer */
+body{-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#3f1218;border-radius:8px;border:2px solid #050304}
+::-webkit-scrollbar-track{background:transparent}
+h1{letter-spacing:-.02em}.price-big{letter-spacing:-.02em;font-weight:800}
+.card{border-radius:16px;padding:22px;box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 10px 28px rgba(0,0,0,.38)}
+.kpi{border-radius:14px;padding:16px}
+.topbar{border-bottom:1px solid rgba(255,255,255,.07);padding-bottom:14px}
+.topbar form{flex:0 1 auto}.topbar form input{min-width:0}
+th{border-bottom:1px solid rgba(255,255,255,.12)}
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
 """
 
@@ -362,6 +376,13 @@ document.querySelectorAll('form.search-form, form.wallet-form').forEach(function
     if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
   });
 });
+document.addEventListener('keydown', function (e) {
+  if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
+    e.preventDefault();
+    var q = document.querySelector('form.search-form input[name="q"]');
+    if (q) { q.focus(); }
+  }
+});
 var cw = document.getElementById('connect-wallet');
 if (cw) {
   cw.addEventListener('click', async function () {
@@ -377,6 +398,82 @@ if (cw) {
 }
 </script>
 """
+
+
+FLAG_EXPLAINERS = {
+    "freeze authority": "The token creator kept a key that can freeze any holder's tokens — wallets can be blocked from selling or transferring, even if you bought legitimately.",
+    "mint authority": "The creator can create brand-new tokens at will. If they mint and sell a flood of new supply, the value of existing holders' tokens can be diluted toward zero.",
+    "permanent delegate": "A delegate key can move or burn tokens directly out of ANY wallet at any time, bypassing holder consent entirely. This is one of the most dangerous Token-2022 settings.",
+    "transfer hook": "An external program runs on every transfer and can block or modify transactions. Legitimate uses exist (compliance), but it can also silently prevent selling.",
+    "frozen by default": "New token accounts start frozen and must be individually unfrozen by an authority — transfers can be stopped until they choose to allow them.",
+    "transfer fee": "A percentage of every transfer is withheld by the mint's configuration. Check who receives those fees — they may not go to holders.",
+    "mutable": "Whoever holds the update authority can change the token's name, symbol, or image after launch — a common impersonation/rebrand rug pattern.",
+    "concentration": "A small number of wallets control most of the supply. If they sell together, price impact can be severe even if the contract itself is honest.",
+    "wallet-classified share": "After separating pool vaults and locked/staked accounts, the remaining wallets still control this share — this is the supply that can actually be sold.",
+    "linked wallets": "Several large wallets were funded from the same source, suggesting they may be one operator presenting as many independent holders.",
+    "bundler-like": "Many wallets acquired tokens within the same short launch window — a coordinated-launch pattern often used to distribute supply to insider wallets.",
+    "thin total dex liquidity": "Tracked pool reserves are very small, so even modest buys/sells move the price violently and exits may be impossible at quoted prices.",
+    "honeypot": "GeckoTerminal intel flags this token as a honeypot — buys may succeed while sells are blocked. Verify independently before interacting.",
+    "abandoned": "This wallet launched earlier tokens whose pools are now effectively empty — a pattern associated with serial launch-and-abandon behaviour.",
+    "below all-time high": "Context, not danger by itself: the token has already lost most of its peak value, which often means early holders exited at others' expense.",
+    "below-spot": "The quote trails the reference price after route/pool costs — you would receive less value than the market price implies.",
+}
+
+
+def svg_relationship_graph(report):
+    """Deployer/funders → holder wallets SVG (deterministic layout, escaped)."""
+    creator = report.get("creator") or {}
+    clusters = report.get("wallet_clusters") or {}
+    accounts = [a for a in (report.get("largest_accounts") or [])
+                if a.get("classification") == "wallet"][:5]
+    funders = []
+    seen_f = set()
+    for c in clusters.get("clusters") or []:
+        if c.get("funder") and c["funder"] not in seen_f:
+            seen_f.add(c["funder"])
+            funders.append(c["funder"])
+    if creator.get("funding_source") and creator["funding_source"] not in seen_f:
+        funders.insert(0, creator["funding_source"])
+    funders = funders[:3]
+    if not accounts and not creator.get("deployer"):
+        return "<p class='muted'>No wallet relationships could be mapped from available data.</p>"
+
+    def _short(addr):
+        addr = str(addr or "")
+        return f"{addr[:6]}…{addr[-4:]}" if len(addr) > 12 else addr
+
+    parts = ["<svg viewBox='0 0 880 300' class='graph' role='img' aria-label='Wallet relationship graph'>"]
+    holder_y = {}
+    for i, acct in enumerate(accounts):
+        holder_y[i] = 36 + i * 56
+    # funder nodes (left), deployer top-left when known
+    left_nodes = []
+    if creator.get("deployer"):
+        left_nodes.append(("DEPLOYER", creator["deployer"]))
+    for f in funders:
+        left_nodes.append(("FUNDER", f))
+    for j, (kind, addr) in enumerate(left_nodes[:4]):
+        y = 40 + j * 64
+        color = "#e11d48" if kind == "DEPLOYER" else "#f59e0b"
+        parts.append(
+            f"<rect x='16' y='{y}' width='210' height='40' rx='10' fill='rgba(225,29,72,.14)' stroke='{color}'/>"
+            f"<text x='28' y='{y + 17}' fill='#f8fafc' font-size='11' font-weight='700'>{esc(kind)}</text>"
+            f"<text x='28' y='{y + 32}' fill='#a8a0a0' font-size='11'>{esc(_short(addr))}</text>"
+        )
+        for i, acct in enumerate(accounts):
+            if acct.get("funding_source") == addr or (kind == "DEPLOYER" and acct.get("owner") == addr):
+                parts.append(
+                    f"<line x1='226' y1='{y + 20}' x2='640' y2='{holder_y[i] + 17}' stroke='{color}' stroke-width='1.6' opacity='0.75'/>"
+                )
+    for i, acct in enumerate(accounts):
+        y = holder_y[i]
+        parts.append(
+            f"<rect x='640' y='{y}' width='224' height='40' rx='10' fill='rgba(56,189,248,.10)' stroke='#38bdf8'/>"
+            f"<text x='652' y='{y + 17}' fill='#f8fafc' font-size='11' font-weight='700'>HOLDER #{i + 1}</text>"
+            f"<text x='652' y='{y + 32}' fill='#a8a0a0' font-size='11'>{esc(_short(acct.get('owner')))} · {esc(acct.get('ui_amount'))}</text>"
+        )
+    parts.append("</svg>")
+    return "".join(parts)
 
 
 def render_dashboard(report):
@@ -402,11 +499,20 @@ def render_dashboard(report):
     else:
         avatar_html = f"<div class='avatar'>{esc((name or '?')[0].upper())}</div>"
 
-    flags_html = "".join(
-        f"<div class='flag {esc(f.get('level'))}'><span class='sev {esc(f.get('level'))}'>{esc(f.get('level'))}</span>"
-        f"<div><b>{esc(f.get('title'))}</b><br><span class='muted'>{esc(f.get('detail'))}</span></div></div>"
-        for f in report.get("flags", [])
-    ) or "<p class='muted'>No flags.</p>"
+    _flag_parts = []
+    for f in report.get("flags", []):
+        _expl = ""
+        _t = str(f.get("title") or "").lower()
+        for _kw, _txt in FLAG_EXPLAINERS.items():
+            if _kw in _t:
+                _expl = (f"<details class='flag-explain'><summary>Explain this warning</summary>"
+                         f"<p>{esc(_txt)}</p></details>")
+                break
+        _flag_parts.append(
+            f"<div class='flag {esc(f.get('level'))}'><span class='sev {esc(f.get('level'))}'>{esc(f.get('level'))}</span>"
+            f"<div style='min-width:0'><b>{esc(f.get('title'))}</b><br><span class='muted'>{esc(f.get('detail'))}</span>{_expl}</div></div>"
+        )
+    flags_html = "".join(_flag_parts) or "<p class='muted'>No flags.</p>"
 
     narrative_html = "".join(f"<li>{esc(s)}</li>" for s in report.get("narrative", []))
 
@@ -645,6 +751,36 @@ def render_dashboard(report):
 <button type="submit">Run price guard</button></form>
 {presets_html}</section>"""
 
+    _top_flag = next((f for f in (report.get("flags") or [])
+                      if f.get("level") in ("high", "medium")), None)
+    beginner_html = (
+        f"<div class='beginner'>Plain-English take: <b>{esc(band)} risk ({esc(score)}/100)</b> — "
+        f"biggest concern: {esc(_top_flag.get('title') if _top_flag else 'none flagged')}. "
+        f"Confidence: {esc(report.get('score_confidence') or 'n/a')}.</div>"
+        if isinstance(score, (int, float)) else ""
+    )
+    graph_html = ""
+    if report.get("wallet_clusters") or report.get("creator"):
+        graph_html = (
+            f"<section class='card'><h2>Wallet relationships</h2>{svg_relationship_graph(report)}"
+            "<p class='muted'>Edges = detected funding links (shared first-funder). "
+            "Correlation, not proof of common control.</p></section>"
+        )
+    _inv_a = report.get("investigator_answer") or ""
+    inv_html = (
+        f"<section class='card'><h2>Investigator</h2><p><b>Q:</b> {esc(report.get('investigator_question') or '')}</p>"
+        f"<p>{esc(_inv_a)}</p></section>"
+        if _inv_a else ""
+    )
+    inv_form = (
+        f"<form class='search-form' method='GET' action='/report' style='margin-top:10px'>"
+        f"<input type='hidden' name='q' value='{esc(report.get('query'))}'>"
+        f"<input type='hidden' name='days' value='{esc(days)}'>"
+        f"{('<input type=\"hidden\" name=\"demo\" value=\"1\">') if _is_sample else ''}"
+        f"<input name='ask' size='44' placeholder='Ask: why is this dangerous?' aria-label='Ask the investigator'>"
+        f"<button type='submit'>Ask</button></form>"
+    )
+
     blink_html = ""
     public_base = report.get("public_base")
     if public_base:
@@ -666,11 +802,10 @@ def render_dashboard(report):
 <header class="topbar">
 <div class="brand"><span class="mark">✓</span><span>TOKEN <span class="grad">DUE-DILIGENCE</span></span></div>
 <form class="search-form" method="GET" action="/report">
-<input name="q" value="{esc(report.get('query'))}" size="34" required aria-label="Token">
+<input name="q" value="{esc(report.get('query'))}" size="34" required aria-label="Token" autofocus>
 <select name="days" aria-label="Days">{''.join(f"<option {'selected' if str(days)==d else ''} value='{d}'>{d}d</option>" for d in ('1','7','14','30'))}</select>
 <button type="submit">Run check</button>
 </form>
-<details class="more-tools"><summary>Wallet · Compare tools</summary>
 <form class="search-form wallet-form" method="GET" action="/wallet">
 <input name="address" size="28" placeholder="Wallet address" aria-label="Wallet address" required>
 <button type="submit">Wallet check</button>
@@ -680,7 +815,6 @@ def render_dashboard(report):
 <input name="q" size="26" placeholder="Compare: bonk, jup" aria-label="Compare tokens">
 <button type="submit">Compare</button>
 </form>
-</details>
 </header>
 {sample_banner}
 
@@ -688,17 +822,17 @@ def render_dashboard(report):
 <div>
 <div class="hero-head">{avatar_html}<div>
 <h1>{esc(title)}</h1>
-<div class="muted">Solana token due-diligence · <a href="/report?q=jupiter-exchange-solana&amp;days=7">JUP</a> · <a href="/report?q=solana&amp;days=7">SOL</a> · <a href="/report?q=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN&amp;days=7">JUP by mint</a> · <a href="{'/report?demo=1&amp;q=jupiter-exchange-solana&amp;quoted_price=0.24&amp;trade_usd=1000' if _is_sample else '/report?q=jupiter-exchange-solana&amp;quoted_price=0.24&amp;trade_usd=1000'}">Price-guard demo</a> · <a href="/report?demo=1">Offline demo</a> · <a href="/scan">Scan trending</a></div>
+<div class="muted">Solana token due-diligence · <a href="/report?q=jupiter-exchange-solana&amp;days=7">JUP</a> · <a href="/report?q=solana&amp;days=7">SOL</a> · <a href="/report?q=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN&amp;days=7">JUP by mint</a> · <a href="{'/report?demo=1&amp;q=jupiter-exchange-solana&amp;quoted_price=0.24&amp;trade_usd=1000' if _is_sample else '/report?q=jupiter-exchange-solana&amp;quoted_price=0.24&amp;trade_usd=1000'}">Price-guard demo</a> · <a href="/report?demo=1">Offline demo</a> · <a href="/scan">Scan trending</a> · <a href="/report?q=bonk">BONK</a> · <a href="/report?q=9VSgoC7yZWs4v53cScCwfxtQbqRRzcgecahxtJu5pump">New memecoin</a></div>
 </div></div>
 <div class="price-big">{_fmt_usd(snap.get('price_usd'))} <span class="pill {move_class}">{move_text} 24h</span></div>
-{links_html}{trending_html}
+{beginner_html}{links_html}{trending_html}
 <div class="meta-row">
 <div><div class="lbl">Rank</div><div class="val">#{esc(snap.get('rank') or 'n/a')}</div></div>
 <div><div class="lbl">FDV</div><div class="val">{_fmt_usd(snap.get('fdv_usd'), 0)}</div></div>
 <div><div class="lbl">Circulating supply</div><div class="val">{f"{snap.get('circulating_supply'):,.0f}" if isinstance(snap.get('circulating_supply'), (int, float)) else 'n/a'}</div></div>
 </div>
 </div>
-<div style="text-align:center">{svg_risk_gauge(score, band)}<div style="margin-top:6px">{_pill(band + ' risk', band_class)}</div></div>
+<div style="text-align:center">{svg_risk_gauge(score, band)}<div style="margin-top:6px">{_pill(band + ' risk', band_class)}<div class='muted' style='margin-top:4px'>Confidence: {esc(report.get('score_confidence') or 'n/a')}</div></div></div>
 </section>
 
 <section class="grid">
@@ -713,7 +847,8 @@ def render_dashboard(report):
 
 <section class="card"><h2>Price — last {esc(days)} day(s)</h2>{svg_price_chart(chart.get('series'))}</section>
 
-<section class="card"><h2>What's happening</h2><ul class="narrative">{narrative_html or "<li class='muted'>No narrative available.</li>"}</ul></section>
+<section class="card"><h2>What's happening</h2><ul class="narrative">{narrative_html or "<li class='muted'>No narrative available.</li>"}</ul>{inv_form}</section>
+{inv_html}
 
 <div class="two">
 <section class="card"><h2>Solana mint checks</h2>{mint_html}</section>
@@ -722,6 +857,7 @@ def render_dashboard(report):
 
 {guard_html}
 {deep_html}
+{graph_html}
 {blink_html}
 {comps_html}
 
@@ -740,7 +876,10 @@ def render_wallet_dashboard(wallet_report):
     """Wallet holdings page: every holding, scored ones first-class."""
     holdings = wallet_report.get("holdings") or []
     rows = ""
-    for h in holdings[:100]:
+    _majors_first = [h for h in holdings
+                     if h.get("evaluated") or h.get("mint") in (SOL_MINT, USDC_MINT)]
+    _rest = [h for h in holdings if h not in _majors_first]
+    for h in (_majors_first + _rest)[:100]:
         ident = f"{esc(h.get('symbol') or '')} {esc(h.get('name') or '')}".strip() or esc(h.get("mint"))
         if h.get("error"):
             verdict = f"<span class='pill high'>error</span> <span class='muted'>{esc(h.get('error'))}</span>"

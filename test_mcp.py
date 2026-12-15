@@ -23,7 +23,8 @@ class TestMcpDispatcher(unittest.TestCase):
         resp = handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         names = [t["name"] for t in resp["result"]["tools"]]
         self.assertEqual(names, ["analyze_token", "compare_tokens",
-                                 "check_swap_price_guard", "wallet_check"])
+                                 "check_swap_price_guard", "wallet_check",
+                                 "analyze_transaction", "ask_investigator"])
 
     def test_analyze_with_fake_builder(self):
         resp = handle_message(
@@ -117,6 +118,31 @@ class TestMcpDispatcher(unittest.TestCase):
             build_fn=_fake_report,
         )
         self.assertEqual(resp["error"]["code"], -32602)
+
+
+    def test_analyze_transaction_tool(self):
+        def fake_tx(sig):
+            return {"slot": 9, "blockTime": 1700000000,
+                    "meta": {"fee": 5000, "feePayer": "Payer111", "err": None,
+                             "preTokenBalances": [], "postTokenBalances": [], "innerInstructions": []},
+                    "transaction": {"message": {"accountKeys": ["Payer111"], "instructions": []}}}
+
+        resp = handle_message(
+            {"jsonrpc": "2.0", "id": 13, "method": "tools/call",
+             "params": {"name": "analyze_transaction", "arguments": {"signature": "x" * 88}}},
+            tx_fn=fake_tx,
+        )
+        self.assertFalse(resp["result"]["isError"])
+        self.assertEqual(resp["result"]["structuredContent"]["slot"], 9)
+
+    def test_ask_investigator_tool(self):
+        resp = handle_message(
+            {"jsonrpc": "2.0", "id": 14, "method": "tools/call",
+             "params": {"name": "ask_investigator",
+                        "arguments": {"query": "x", "question": "Why is this dangerous?"}}},
+            build_fn=_fake_report,
+        )
+        self.assertIn("Score", resp["result"]["content"][0]["text"])
 
 
 if __name__ == "__main__":
