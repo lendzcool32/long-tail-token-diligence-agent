@@ -36,6 +36,7 @@ from diligence import (
     evaluate_price_guard,
     http_json,
     investigate,
+    ai_investigate,
     jupiter_quote_for_trade,
     summarize_transaction,
     render_compare_markdown,
@@ -284,8 +285,13 @@ def main(argv=None):
                  + "\n".join(f"- {r}" for r in _g["reasons"]) + "\n")
 
     if args.investigate and isinstance(payload, dict):
+        _ans = None
+        try:
+            _ans = ai_investigate(payload, args.investigate)
+        except Exception:
+            _ans = None
         text += (f"\n## Investigator\nQ: {args.investigate}\n"
-                 f"{investigate(payload, args.investigate)}\n")
+                 f"{_ans or investigate(payload, args.investigate)}\n")
 
     print(text)
     if args.out:

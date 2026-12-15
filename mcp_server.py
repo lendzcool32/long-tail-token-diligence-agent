@@ -34,6 +34,7 @@ from diligence import (
     build_wallet_report,
     evaluate_price_guard,
     investigate,
+    ai_investigate,
     jupiter_quote_for_trade,
     summarize_transaction,
     looks_like_mint,
@@ -365,7 +366,7 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None, tx_fn=No
                 else:
                     c, s = clients()
                     report = build_report(_q_raw.strip(), c, s, days=7)
-                answer = investigate(report, question.strip())
+                answer = ai_investigate(report, question.strip()) or investigate(report, question.strip())
                 return respond(_tool_result(
                     f"Q: {question.strip()}\nA: {answer}",
                     {"question": question.strip(), "answer": answer,

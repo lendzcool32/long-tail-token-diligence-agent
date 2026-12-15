@@ -1222,6 +1222,59 @@ class TestPass9Fixes(unittest.TestCase):
         self.assertIn("deadline", result["note"])
 
 
+class TestAiSupport(unittest.TestCase):
+    def _report(self):
+        return {"query": "bonk", "score": 23, "band": "Medium",
+                "snapshot": {"name": "Bonk", "symbol": "BONK", "price_usd": 0.000002},
+                "flags": [{"level": "medium", "title": "Token metadata is mutable", "detail": "x"}],
+                "data_completeness": {"sections_present": 5, "sections_total": 6, "missing": ["holders"]}}
+
+    def test_no_keys_returns_none(self):
+        self.assertIsNone(diligence.ai_investigate(self._report(), "why?", env={}))
+
+    def test_anthropic_path(self):
+        def fake_http(url, **kw):
+            self.assertIn("anthropic.com", url)
+            return {"content": [{"type": "text", "text": "Grounded answer with numbers."}]}
+
+        with mock.patch.object(diligence, "http_json", fake_http):
+            ans = diligence.ai_investigate(self._report(), "why?", env={"ANTHROPIC_API_KEY": "k1"})
+        self.assertTrue(ans.startswith("AI (Anthropic):"))
+
+    def test_openai_fallback_when_anthropic_fails(self):
+        calls = []
+
+        def flaky(url, **kw):
+            calls.append(url)
+            if "anthropic" in url:
+                raise ApiError("boom")
+            return {"choices": [{"message": {"content": "OpenAI grounded answer"}}]}
+
+        with mock.patch.object(diligence, "http_json", flaky):
+            ans = diligence.ai_investigate(
+                self._report(), "why?",
+                env={"ANTHROPIC_API_KEY": "k1", "OPENAI_API_KEY": "k2"})
+        self.assertTrue(ans.startswith("AI (OpenAI):"))
+
+    def test_write_env_keys_preserves_and_updates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, ".env") if False else None
+            import pathlib
+            p = pathlib.Path(tmp) / ".env"
+            p.write_text("EXISTING=keep\nANTHROPIC_API_KEY=old\n", encoding="utf-8")
+            applied = diligence._write_env_keys(str(p), {
+                "ANTHROPIC_API_KEY": "newkey123",
+                "OPENAI_API_KEY": "opk",
+                "OPENROUTER_API_KEY": "",  # blank = keep/skip
+            })
+            text = p.read_text(encoding="utf-8")
+            self.assertIn("EXISTING=keep", text)
+            self.assertIn("ANTHROPIC_API_KEY=newkey123", text)
+            self.assertIn("OPENAI_API_KEY=opk", text)
+            self.assertNotIn("OPENROUTER_API_KEY=", text)
+            self.assertEqual(applied, {"ANTHROPIC_API_KEY": "newkey123", "OPENAI_API_KEY": "opk"})
+
+
 class TestWalletHoldings(unittest.TestCase):
     def test_sums_duplicate_mint_accounts(self):
         class FakeWalletSolana(SolanaClient):

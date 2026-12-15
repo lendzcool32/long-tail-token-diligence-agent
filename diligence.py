@@ -1716,6 +1716,119 @@ def _parse_funding_source(tx, payer):
     return found or {}
 
 
+def _write_env_keys(path, updates):
+    """Persist non-empty KEY=VALUE updates to a .env file (blank = keep existing).
+
+    Returns the applied {key: value} dict (callers may store in os.environ;
+    values must never be rendered back into pages).
+    """
+    lines = []
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    applied = {}
+    for key, value in (updates or {}).items():
+        value = (value or "").strip()
+        if not value:
+            continue
+        applied[key] = value
+        prefix = f"{key}="
+        replaced = False
+        for i, line in enumerate(lines):
+            if line.startswith(prefix):
+                lines[i] = f"{prefix}{value}"
+                replaced = True
+                break
+        if not replaced:
+            lines.append(f"{prefix}{value}")
+    if applied:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+    return applied
+
+
+def ai_investigate(report, question, env=None):
+    """AI-grounded answer from report fields only. None when no key/fails.
+
+    Providers tried in order: Anthropic (Messages API), OpenAI, OpenRouter
+    (chat-completions compatible). Callers fall back to the deterministic
+    investigate() on None — AI output is always grounded in the same report
+    JSON passed here, never free-form invention.
+    """
+    env = os.environ if env is None else env
+    anthropic_key = (env.get("ANTHROPIC_API_KEY") or "").strip()
+    openai_key = (env.get("OPENAI_API_KEY") or "").strip()
+    openrouter_key = (env.get("OPENROUTER_API_KEY") or "").strip()
+    if not (anthropic_key or openai_key or openrouter_key):
+        return None
+    snap = report.get("snapshot") or {}
+    ctx = {
+        "token": snap.get("name"), "symbol": snap.get("symbol"),
+        "score": report.get("score"), "band": report.get("band"),
+        "confidence": report.get("score_confidence"),
+        "completeness": report.get("data_completeness"),
+        "price_usd": snap.get("price_usd"), "market_cap_usd": snap.get("market_cap_usd"),
+        "flags": report.get("flags") or [],
+        "concentration": report.get("concentration"),
+        "wallet_clusters": {"insider_share_pct": (report.get("wallet_clusters") or {}).get("insider_share_pct"),
+                            "linked_to_deployer": (report.get("wallet_clusters") or {}).get("linked_to_deployer")},
+        "creator": {k: (report.get("creator") or {}).get(k)
+                    for k in ("known", "deployer", "deployer_tx_count_observed", "funding_source")},
+        "developer_history": {k: (report.get("developer_history") or {}).get(k)
+                              for k in ("verified_count", "abandoned_count", "behavior_score")},
+        "pools_total_reserve_usd": report.get("total_pool_reserve_usd"),
+        "liquidity_stress": report.get("liquidity_stress"),
+        "scam_patterns_matched": [p["name"] for p in ((report.get("scam_patterns") or {}).get("patterns") or [])
+                                  if p.get("matched")],
+        "sell_simulation": report.get("sell_simulation"),
+        "mint": {"mint_authority": (report.get("mint") or {}).get("mint_authority"),
+                 "freeze_authority": (report.get("mint") or {}).get("freeze_authority"),
+                 "extensions": [e.get("name") for e in ((report.get("mint") or {}).get("extensions") or [])]},
+    }
+    system = ("You are a grounded token-safety investigator. Answer ONLY from the report JSON "
+              "provided. Cite exact numbers from it. If data is missing, say unavailable. "
+              "Never invent figures, holders, or history. Keep it under 180 words. Not financial advice.")
+    user_msg = f"Report:\n{json.dumps(ctx, default=str)[:6000]}\n\nQuestion: {question}"
+    if anthropic_key:
+        try:
+            resp = http_json(
+                "https://api.anthropic.com/v1/messages", method="POST",
+                headers={"x-api-key": anthropic_key, "anthropic-version": "2023-06-01"},
+                body={"model": env.get("ANTHROPIC_MODEL") or "claude-sonnet-4-5",
+                      "max_tokens": 600, "system": system,
+                      "messages": [{"role": "user", "content": user_msg}]},
+                timeout=30, retries=0)
+            texts = [c.get("text", "") for c in (resp.get("content") or [])
+                     if isinstance(c, dict) and c.get("type") == "text"]
+            joined = "".join(texts).strip()
+            if joined:
+                return f"AI (Anthropic): {joined}"
+        except Exception:
+            pass
+    for label, key, url, model in (
+        ("OpenAI", openai_key, "https://api.openai.com/v1/chat/completions",
+         env.get("OPENAI_MODEL") or "gpt-4o-mini"),
+        ("OpenRouter", openrouter_key, "https://openrouter.ai/api/v1/chat/completions",
+         env.get("OPENROUTER_MODEL") or "openai/gpt-4o-mini"),
+    ):
+        if not key:
+            continue
+        try:
+            resp = http_json(
+                url, method="POST", headers={"Authorization": f"Bearer {key}"},
+                body={"model": model, "temperature": 0.2,
+                      "messages": [{"role": "system", "content": system},
+                                   {"role": "user", "content": user_msg}]},
+                timeout=30, retries=0)
+            choices = resp.get("choices") or []
+            text = (((choices[0] or {}).get("message") or {}).get("content") or "").strip() if choices else ""
+            if text:
+                return f"AI ({label}): {text}"
+        except Exception:
+            continue
+    return None
+
+
 def _sell_simulation(report, sol_client, deadline_ts=None):
     """Simulate a $1,000 Jupiter sell from the largest holder (sigVerify off).
 

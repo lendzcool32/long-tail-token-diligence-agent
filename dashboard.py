@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import math
+import os
 import urllib.parse
 from datetime import datetime, timezone
 
@@ -885,6 +886,16 @@ def render_dashboard(report):
 <a href="/report?q={_cur_q}&amp;ask={urllib.parse.quote('How much can top holders sell into pool liquidity?')}">Liquidity stress test</a>
 <a href="/report?q={_cur_q}&amp;ask={urllib.parse.quote('Who created this token and who funded them?')}">Developer history</a>
 </div></div>
+<div class="side-card"><h3>AI investigator</h3>
+<p class="muted">Anthropic {'✓' if os.environ.get('ANTHROPIC_API_KEY') else '—'} · OpenAI {'✓' if os.environ.get('OPENAI_API_KEY') else '—'} · OpenRouter {'✓' if os.environ.get('OPENROUTER_API_KEY') else '—'}<br>With a key saved, Ask uses AI grounded in this report; without one, the built-in deterministic investigator answers.</p>
+<form class="side-form" method="POST" action="/settings/keys">
+<label for="ai-anthropic">Anthropic key</label><input id="ai-anthropic" name="anthropic_key" type="password" placeholder="sk-ant-… (blank = keep)" autocomplete="off">
+<label for="ai-openai">OpenAI key</label><input id="ai-openai" name="openai_key" type="password" placeholder="sk-… (blank = keep)" autocomplete="off">
+<label for="ai-openrouter">OpenRouter key</label><input id="ai-openrouter" name="openrouter_key" type="password" placeholder="sk-or-… (blank = keep)" autocomplete="off">
+<button type="submit">Save keys locally</button>
+</form>
+<p class="muted">Keys save to your local .env only (gitignored), never shown again, never committed.</p>
+</div>
 <div class="side-card"><h3>Report health</h3>
 <div class="side-row"><span>Confidence</span><b>{esc(report.get('score_confidence') or 'n/a')}</b></div>
 <div class="side-row"><span>Data completeness</span><b>{esc((_comp or {}).get('sections_present'))}/{esc((_comp or {}).get('sections_total'))}</b></div>

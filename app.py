@@ -37,6 +37,8 @@ from diligence import (
     build_report,
     build_wallet_report,
     evaluate_price_guard,
+    _write_env_keys,
+    ai_investigate,
     http_json,
     investigate,
     jupiter_quote_for_trade,
@@ -260,7 +262,12 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
             _ask = (qs.get("ask") or [""])[0].strip()
             if _ask:
                 report["investigator_question"] = _ask[:500]
-                report["investigator_answer"] = investigate(report, _ask)
+                _ai_ans = None
+                try:
+                    _ai_ans = ai_investigate(report, _ask)
+                except Exception:
+                    _ai_ans = None
+                report["investigator_answer"] = _ai_ans or investigate(report, _ask)
             return query, days, report
 
         def do_GET(self):
@@ -564,6 +571,27 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
 
         def _dispatch_post(self):
             parsed = urlparse(self.path)
+            if parsed.path == "/settings/keys":
+                try:
+                    _len = min(max(int(self.headers.get("Content-Length") or 0), 0), 16384)
+                except (TypeError, ValueError):
+                    _len = 0
+                from urllib.parse import parse_qs as _pqs
+                _form = _pqs(self.rfile.read(_len).decode("utf-8", "replace")) if _len else {}
+                _updates = {
+                    "ANTHROPIC_API_KEY": (_form.get("anthropic_key") or [""])[0],
+                    "OPENAI_API_KEY": (_form.get("openai_key") or [""])[0],
+                    "OPENROUTER_API_KEY": (_form.get("openrouter_key") or [""])[0],
+                }
+                _env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+                try:
+                    _applied = _write_env_keys(_env_path, _updates)
+                    os.environ.update(_applied)
+                except OSError:
+                    pass
+                self._send(b"", "text/plain", status=303,
+                           extra_headers={"Location": "/report?demo=1&keys=saved"})
+                return
             if parsed.path == "/mcp":
                 _auth_token = os.environ.get("MCP_AUTH_TOKEN")
                 if _auth_token and self.headers.get("Authorization") != f"Bearer {_auth_token}":
