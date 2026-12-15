@@ -50,6 +50,12 @@ sections say so explicitly instead of showing invented numbers.
 | **Solana Blinks** — `/api/actions/price-check` + `/api/actions/attest` return unsigned SPL Memo attestation transactions for wallet signing | Dashboard Blink card (`dial.to`), Actions spec headers | Pure-Python legacy tx serializer (`solana_tx.py`) |
 | **Jupiter exit simulation** — $1,000 sell quote: price impact + below-spot gap | Deep checks (best-effort) | Jupiter v6 quote API (read-only) |
 | Offline **SAMPLE demo mode** (`?demo=1` / `--sample`) — instant judge-proof UI with zero live calls | Dashboard + CLI | Deterministic labelled fixture |
+| **Sell-route simulation** — Jupiter swap tx simulated via RPC (sigVerify off) from the largest wallet-classified holder; reverts flagged | Deep checks (best-effort) | Jupiter v6 swap + Solana `simulateTransaction` |
+| **Wallet clustering + bundler detection** — shared-funder clusters and launch-window accumulation share | Deep checks | RPC funding traces per holder (capped, labelled correlation) |
+| **Developer history** — prior launches by the creator wallet, abandoned count, behavior score; funding-source trace | Deep checks | RPC holdings + CoinGecko contract resolve + GT pools |
+| **Discovery scan** (`/scan`) — trending + new pools with authority quick-checks | Dashboard | GeckoTerminal pools + Solana RPC |
+| **Watch webhooks** — Discord-compatible alert POSTs from `--watch` | CLI `--webhook-url` / `WATCH_WEBHOOK_URL` | Deterministic watch diffing + HTTP POST |
+| **Phantom connect** (read-only address fill) + **HTTP MCP** (`POST /mcp`) | Dashboard + app server | Wallet provider detect; stdio server reused |
 | Explainable risk score (0–100) with named flags | Everywhere | Transparent rules in `diligence.risk_flags` |
 | Same-category comparables | Memo + dashboard | CoinGecko `/coins/markets?category=` |
 | **Monitor mode**: polls on an interval, alerts on price moves ≥10%, risk-band worsening, authority appearing, pool liquidity drops ≥25% | `--watch` | Re-runs the full report; events → `watch-events.jsonl` |

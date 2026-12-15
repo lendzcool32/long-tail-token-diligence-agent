@@ -13,7 +13,7 @@ import math
 import urllib.parse
 from datetime import datetime, timezone
 
-from diligence import SOL_MINT, USDC_MINT
+from diligence import SOL_MINT, USDC_MINT, USDT_MINT
 
 
 def esc(value):
@@ -643,6 +643,11 @@ def render_dashboard(report):
             f"— simulated ${esc(sell_info.get('amount_usd_target', 1000))} Jupiter sell from largest holder "
             f"<code>{esc(sell_info.get('holder'))}</code></p>"
         )
+    elif sell_info.get("note"):
+        deep_parts.append(
+            f"<details><summary><b>Sell simulation — unavailable</b></summary>"
+            f"<p class='muted'>{esc(sell_info.get('note'))} (Jupiter route simulation needs a wallet-classified large holder; quote-only slippage is in the exit check above).</p></details>"
+        )
     for label, detail in (report.get("authority_details") or {}).items():
         deep_parts.append(f"<p><b>{esc(label)} authority</b> is an SPL multisig: {esc(detail.get('m'))}-of-{esc(detail.get('n'))} signers</p>")
     deep_html = (
@@ -877,7 +882,9 @@ def render_wallet_dashboard(wallet_report):
     holdings = wallet_report.get("holdings") or []
     rows = ""
     _majors_first = [h for h in holdings
-                     if h.get("evaluated") or h.get("mint") in (SOL_MINT, USDC_MINT)]
+                     if h.get("evaluated") or h.get("mint") in (
+                         SOL_MINT, USDC_MINT, USDT_MINT,
+                         "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN")]
     _rest = [h for h in holdings if h not in _majors_first]
     for h in (_majors_first + _rest)[:100]:
         ident = f"{esc(h.get('symbol') or '')} {esc(h.get('name') or '')}".strip() or esc(h.get("mint"))

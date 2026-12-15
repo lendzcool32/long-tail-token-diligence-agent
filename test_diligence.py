@@ -1062,6 +1062,38 @@ class TestAdvancedEngines(unittest.TestCase):
         self.assertEqual(found["funding_source"], "Creator111")
 
 
+class TestSellSimulationHolder(unittest.TestCase):
+    def test_sells_from_wallet_classified_holder_not_vault(self):
+        class FakeJup:
+            provenance = []
+
+            def quote_raw(self, i, o, amt):
+                return {"priceImpactPct": "0.5", "outAmount": "100"}
+
+            def swap_transaction(self, q, user):
+                self.seen_user = user
+                return "dGVzdA=="
+
+        class FakeSol(SolanaClient):
+            def rpc(self, method, params):
+                return {"result": {"value": {"err": None, "unitsConsumed": 42123}}}
+
+        report = {
+            "snapshot": {"price_usd": 2.0, "solana_mint": "Mint111"},
+            "mint": {"decimals": 6},
+            "largest_accounts": [
+                {"owner": "Vault111", "ui_amount": 999999.0, "classification": "program_vault"},
+                {"owner": "Wallet111", "ui_amount": 10000.0, "classification": "wallet"},
+            ],
+        }
+        with mock.patch.object(diligence, "JupiterClient", FakeJup):
+            result = diligence._sell_simulation(report, FakeSol())
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["holder"], "Wallet111")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["amount_usd_target"], 1000.0)
+
+
 class TestWalletHoldings(unittest.TestCase):
     def test_sums_duplicate_mint_accounts(self):
         class FakeWalletSolana(SolanaClient):

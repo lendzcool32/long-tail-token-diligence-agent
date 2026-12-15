@@ -7,16 +7,16 @@
     "source": "github"
   },
   "version": "1.0.0",
-  "packages": [
-    {
-      "registryType": "oci",
-      "identifier": "ghcr.io/lendzcool32/token-due-diligence-agent",
-      "version": "1.0.0",
-      "transport": {
-        "type": "stdio",
-        "command": "python",
-        "args": ["mcp_server.py"]
-      }
-    }
+  "transports": [
+    "stdio: python mcp_server.py",
+    "http: POST /mcp on the dashboard server (python app.py)"
+  ],
+  "tools": [
+    "analyze_token",
+    "compare_tokens",
+    "check_swap_price_guard",
+    "wallet_check",
+    "analyze_transaction",
+    "ask_investigator"
   ]
 }

@@ -42,6 +42,7 @@ from diligence import (
     render_compare_markdown,
     render_markdown,
 )
+from mcp_server import handle_message as _mcp_handle_message
 from solana_tx import build_unsigned_memo_tx
 
 _SCAN_CACHE = {"at": 0.0, "rows": ""}
@@ -164,6 +165,7 @@ def _scan_rows(sol_client):
 
 def make_handler(cg_client, sol_client, public_base=None):
     trending_cache = {"at": 0, "items": []}
+    wallet_cache = {}
 
     def _fresh_clients():
         # Per-request clients: provenance logs stay per-report (no cross-request
@@ -336,6 +338,17 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                     for _r in reports)
                 _banner = ("<p><b>⚠ One row is the labelled SAMPLE fixture (live lookup failed).</b></p>"
                            if _any_sample else "")
+                _ok_rows = [r for r in reports if not r.get("error")]
+                _tiebreak = ""
+                if len(_ok_rows) >= 2:
+                    _best = min(_ok_rows, key=lambda r: r.get("score")
+                                if isinstance(r.get("score"), (int, float)) else 999)
+                    _bs = _best.get("snapshot") or {}
+                    _tiebreak = (
+                        f"<p class='muted'>Lowest risk score: {html_mod.escape(str(_bs.get('name') or _best.get('query')))} "
+                        f"({html_mod.escape(str(_best.get('score')))}/100 {html_mod.escape(str(_best.get('band')))}). "
+                        f"If scores tie, prefer deeper tracked pools in each full report.</p>"
+                    )
                 text = render_compare_markdown(reports)
                 self._send(
                     "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
@@ -345,11 +358,18 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                     "table{border-collapse:collapse;width:100%}th,td{padding:8px;border-bottom:1px solid rgba(255,255,255,.1);text-align:left}"
                     "pre{white-space:pre-wrap;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);"
                     "border-radius:14px;padding:16px;overflow-x:auto} a{color:#7dd3fc}</style></head><body><main>"
-                    f"<p><a href='/'>← Token check</a></p>{_banner}<table><thead><tr><th>Token</th><th>Price</th><th>Market cap</th>"
+                    f"<p><a href='/'>← Token check</a></p>{_banner}{_tiebreak}<table><thead><tr><th>Token</th><th>Price</th><th>Market cap</th>"
                     f"<th>Risk score</th><th>Top flag</th></tr></thead><tbody>{_rows}</tbody></table>"
-                    f"<details><summary>Markdown version</summary><pre>{html_mod.escape(text)}</pre></details>"
+                    ""
                     "</main></body></html>"
                 )
+                return
+            if path == "/mcp":
+                self._send_json({
+                    "transport": "http (POST JSON-RPC 2.0) + stdio (python mcp_server.py)",
+                    "tools": ["analyze_token", "compare_tokens", "check_swap_price_guard",
+                              "wallet_check", "analyze_transaction", "ask_investigator"],
+                })
                 return
             if path == "/api/report":
                 try:
@@ -367,13 +387,19 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 if not looks_like_mint(address):
                     self._error_page("wallet", "Invalid wallet address (expected base58 pubkey)", status=400)
                     return
+                _cached_w = wallet_cache.get(address)
+                if _cached_w and time.time() - _cached_w[0] < 60:
+                    self._send(_cached_w[1])
+                    return
                 try:
                     _cgw, _solw = _fresh_clients()
                     wallet_report = build_wallet_report(address, _cgw, _solw)
                 except ApiError as exc:
                     self._error_page(address, exc)
                     return
-                self._send(render_wallet_dashboard(wallet_report))
+                _wallet_html = render_wallet_dashboard(wallet_report)
+                wallet_cache[address] = (time.time(), _wallet_html)
+                self._send(_wallet_html)
                 return
             if path == "/scan":
                 _cg2, _sol2 = _fresh_clients()
@@ -486,6 +512,23 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
 
         def _dispatch_post(self):
             parsed = urlparse(self.path)
+            if parsed.path == "/mcp":
+                try:
+                    _len = min(max(int(self.headers.get("Content-Length") or 0), 0), 65536)
+                except (TypeError, ValueError):
+                    _len = 0
+                try:
+                    _msg = json.loads(self.rfile.read(_len).decode("utf-8")) if _len else {}
+                except (ValueError, UnicodeDecodeError):
+                    self._send_json({"jsonrpc": "2.0", "id": None,
+                                     "error": {"code": -32700, "message": "parse error"}}, status=400)
+                    return
+                _resp = _mcp_handle_message(_msg)
+                if _resp is None:
+                    self._send(b"", "application/json", status=202)
+                    return
+                self._send_json(_resp)
+                return
             if parsed.path not in ("/api/actions/attest", "/api/actions/price-check"):
                 self._send_json({"error": "not found"}, status=404, action_headers=True)
                 return

@@ -2214,6 +2214,9 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
                if holdings and _priced >= max(1, len(holdings) // 2)
                else "ui_amount (prices unavailable for most holdings)")
     holdings.sort(key=lambda h: (h.get("usd_value") is None, -(h.get("usd_value") or 0)))
+    # Pin majors first for display (stable sort preserves USD rank within groups)
+    _major_order = [SOL_MINT, USDC_MINT, USDT_MINT, "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"]
+    holdings.sort(key=lambda h: _major_order.index(h["mint"]) if h.get("mint") in _major_order else 99)
     _ranked = [h for h in holdings if (h.get("ui_amount") or 0) > 0]
     # Majors-first guarantee: native SOL + USDC are always evaluated when
     # present, even if dust tokens outrank them by raw units/USD estimate.
@@ -3091,6 +3094,8 @@ def render_markdown(report):
                 f"- Sell simulation (Jupiter): {'succeeded' if sell_info.get('ok') else 'REVERTED (' + str(sell_info.get('err')) + ')'} "
                 f"for a ${sell_info.get('amount_usd_target', 1000):,.0f} sell from largest holder `{sell_info.get('holder')}`"
             )
+        elif sell_info.get("note"):
+            lines.append(f"- Sell simulation: unavailable ({sell_info.get('note')})")
         _clusters = report.get("wallet_clusters") or {}
         if _clusters.get("insider_share_pct") is not None:
             lines.append(
