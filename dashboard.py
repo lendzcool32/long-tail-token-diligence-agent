@@ -3,12 +3,13 @@
 Pure functions (report dict -> HTML string) so the same renderer powers
 the live server (app.py), static HTML exports (--html-out), and tests.
 All report-derived strings are HTML-escaped; the page uses no external
-assets (inline CSS, server-generated inline SVG chart).
+assets (inline CSS, server-generated inline SVG chart/gauge/sparkline).
 """
 
 from __future__ import annotations
 
 import html
+import math
 
 
 def esc(value):
@@ -36,43 +37,157 @@ def _fmt_pct(value):
         return "n/a"
 
 
-def svg_price_chart(series, width=720, height=220):
-    """Line chart as inline SVG from [[timestamp_ms, price], ...] points."""
+def _series_points(series):
     points = []
     for p in series or []:
         try:
             points.append((float(p[0]), float(p[1])))
         except (TypeError, ValueError, IndexError):
             continue
+    return points
+
+
+def svg_price_chart(series, width=880, height=260):
+    """Area+line chart as inline SVG from [[timestamp_ms, price], ...]."""
+    points = _series_points(series)
     if len(points) < 2:
         return "<p class='muted'>No chart series available for this token.</p>"
     values = [v for _, v in points]
     lo, hi = min(values), max(values)
-    pad = (hi - lo) * 0.08 or (hi * 0.05 if hi else 1.0)
+    pad = (hi - lo) * 0.10 or (hi * 0.05 if hi else 1.0)
     lo -= pad
     hi += pad
-    left, right, top, bottom = 8, width - 8, 14, height - 22
+    left, right, top, bottom = 10, width - 10, 18, height - 26
     coords = []
     for i, (_, v) in enumerate(points):
         x = left + (right - left) * (i / (len(points) - 1))
         y = top + (bottom - top) * (1 - (v - lo) / (hi - lo))
-        coords.append(f"{x:.1f},{y:.1f}")
+        coords.append((x, y))
+    polyline = " ".join(f"{x:.1f},{y:.1f}" for x, y in coords)
+    area = polyline + f" {right},{bottom} {left},{bottom}"
+    grid = ""
+    for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
+        gy = top + (bottom - top) * frac
+        grid += f"<line x1='{left}' y1='{gy:.1f}' x2='{right}' y2='{gy:.1f}' stroke='#1e293b' stroke-width='1' stroke-dasharray='3 5'/>"
     first_v, last_v = values[0], values[-1]
     return (
-        f"<svg viewBox='0 0 {width} {height}' role='img' aria-label='price chart' "
-        f"style='width:100%;height:auto;display:block'>"
-        f"<line x1='{left}' y1='{bottom}' x2='{right}' y2='{bottom}' stroke='#334155' stroke-width='1'/>"
-        f"<polyline fill='none' stroke='#38bdf8' stroke-width='2' points='{' '.join(coords)}'/>"
-        f"<text x='{left}' y='11' fill='#94a3b8' font-size='11'>high {_fmt_usd(hi)}</text>"
-        f"<text x='{left}' y='{height - 6}' fill='#94a3b8' font-size='11'>low {_fmt_usd(lo)}</text>"
-        f"<text x='{right}' y='11' fill='#94a3b8' font-size='11' text-anchor='end'>"
+        f"<svg viewBox='0 0 {width} {height}' role='img' aria-label='price chart' class='chart'>"
+        "<defs><linearGradient id='priceFill' x1='0' y1='0' x2='0' y2='1'>"
+        "<stop offset='0%' stop-color='#e07856' stop-opacity='0.38'/>"
+        "<stop offset='100%' stop-color='#e07856' stop-opacity='0.02'/></linearGradient></defs>"
+        f"{grid}"
+        f"<polygon fill='url(#priceFill)' points='{area}'/>"
+        f"<polyline fill='none' stroke='#e07856' stroke-width='2.5' stroke-linejoin='round' stroke-linecap='round' points='{polyline}'/>"
+        f"<circle cx='{coords[-1][0]:.1f}' cy='{coords[-1][1]:.1f}' r='4.5' fill='#e07856'/>"
+        f"<text x='{left}' y='12' fill='#94a3b8' font-size='11'>high {_fmt_usd(hi)}</text>"
+        f"<text x='{left}' y='{height - 8}' fill='#94a3b8' font-size='11'>low {_fmt_usd(lo)}</text>"
+        f"<text x='{right}' y='12' fill='#94a3b8' font-size='11' text-anchor='end'>"
         f"start {_fmt_usd(first_v)} → end {_fmt_usd(last_v)}</text>"
         f"</svg>"
     )
 
 
+def svg_sparkline(series, width=170, height=42):
+    points = _series_points(series)
+    if len(points) < 2:
+        return ""
+    values = [v for _, v in points]
+    lo, hi = min(values), max(values)
+    span = (hi - lo) or (hi or 1.0)
+    coords = []
+    for i, (_, v) in enumerate(points):
+        x = 2 + (width - 4) * (i / (len(points) - 1))
+        y = 3 + (height - 6) * (1 - (v - lo) / span)
+        coords.append(f"{x:.1f},{y:.1f}")
+    color = "#4ade80" if values[-1] >= values[0] else "#f87171"
+    return (
+        f"<svg viewBox='0 0 {width} {height}' class='spark' aria-hidden='true'>"
+        f"<polyline fill='none' stroke='{color}' stroke-width='2' stroke-linejoin='round' points='{' '.join(coords)}'/></svg>"
+    )
+
+
+def svg_risk_gauge(score, band):
+    numeric = isinstance(score, (int, float))
+    pct = max(0.0, min(100.0, float(score))) if numeric else 0.0
+    radius = 52
+    circumference = 2 * math.pi * radius
+    dash = pct / 100 * circumference
+    display = str(int(score)) if numeric else "n/a"
+    return (
+        "<svg viewBox='0 0 140 140' class='gauge' role='img' aria-label='risk score'>"
+        "<defs><linearGradient id='riskGrad' x1='0' y1='0' x2='1' y2='0'>"
+        "<stop offset='0%' stop-color='#4ade80'/><stop offset='55%' stop-color='#fbbf24'/>"
+        "<stop offset='100%' stop-color='#f87171'/></linearGradient></defs>"
+        f"<circle cx='70' cy='70' r='{radius}' fill='none' stroke='#1e293b' stroke-width='11'/>"
+        f"<circle cx='70' cy='70' r='{radius}' fill='none' stroke='url(#riskGrad)' stroke-width='11' "
+        f"stroke-linecap='round' stroke-dasharray='{dash:.1f} {circumference:.1f}' transform='rotate(-90 70 70)'/>"
+        f"<text x='70' y='72' text-anchor='middle' fill='#f8fafc' font-size='34' font-weight='800' class='gauge-score'>{esc(display)}</text>"
+        "<text x='70' y='92' text-anchor='middle' fill='#94a3b8' font-size='11'>/ 100</text>"
+        f"<text x='70' y='112' text-anchor='middle' fill='#cbd5e1' font-size='12' font-weight='700'>{esc(band or 'n/a')}</text>"
+        "</svg>"
+    )
+
+
 def _pill(text, css_class):
     return f"<span class='pill {css_class}'>{esc(text)}</span>"
+
+
+CSS = """
+*{box-sizing:border-box} ::selection{background:#e07856;color:#fff}
+body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#e6e9f0;
+background:radial-gradient(900px 500px at 15% -5%,rgba(224,120,86,.16),transparent 60%),
+radial-gradient(800px 500px at 90% 0%,rgba(56,189,248,.10),transparent 55%),#07090f}
+main{max-width:1120px;margin:0 auto;padding:20px 22px 40px}
+.topbar{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;padding:6px 0 16px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:.14em;font-size:13px}
+.brand .mark{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#e07856,#e8a33d);display:grid;place-items:center;color:#14100c;font-weight:900}
+.brand .grad{background:linear-gradient(90deg,#e07856,#e8a33d);-webkit-background-clip:text;background-clip:text;color:transparent}
+.search-form{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+input,select{padding:9px 12px;border-radius:999px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.05);color:#e6e9f0;outline:none}
+input:focus,select:focus{border-color:#e07856}
+button{padding:9px 16px;border-radius:999px;border:0;background:linear-gradient(135deg,#e07856,#e8a33d);color:#171310;font-weight:800;cursor:pointer}
+button:hover{filter:brightness(1.08)}
+.card{background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.08);border-radius:18px;padding:18px;margin:14px 0;
+backdrop-filter:blur(8px);box-shadow:0 12px 32px rgba(0,0,0,.28)}
+.card:hover{border-color:rgba(255,255,255,.14)}
+h1{font-size:32px;margin:0;line-height:1.1} h2{font-size:16px;margin:0 0 12px;letter-spacing:.02em;text-transform:uppercase;color:#f1f5f9}
+.muted{color:#8b95a7;font-size:13px} .num{text-align:right;font-variant-numeric:tabular-nums}
+.hero{display:grid;grid-template-columns:1fr auto;gap:20px;align-items:center}
+.hero-head{display:flex;gap:16px;align-items:center}
+.token-logo,.avatar{width:64px;height:64px;border-radius:50%;flex:0 0 auto}
+.token-logo{border:2px solid rgba(255,255,255,.15);background:#0f172a}
+.avatar{display:grid;place-items:center;background:linear-gradient(135deg,#e07856,#e8a33d);color:#171310;font-size:28px;font-weight:900}
+.price-big{font-size:38px;font-weight:850;margin:8px 0 2px}
+.pill{display:inline-block;padding:3px 11px;border-radius:999px;font-size:12px;font-weight:750}
+.pill.low{background:rgba(74,222,128,.14);color:#4ade80}.pill.med{background:rgba(251,191,36,.14);color:#fbbf24}.pill.high{background:rgba(248,113,113,.14);color:#f87171}
+.pill.up{background:rgba(74,222,128,.13);color:#4ade80}.pill.down{background:rgba(248,113,113,.13);color:#f87171}
+.meta-row{display:flex;gap:18px;flex-wrap:wrap;margin-top:12px}
+.meta-row .lbl{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:#8b95a7}
+.meta-row .val{font-weight:700;margin-top:2px}
+.gauge{width:168px;height:168px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.kpi{background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:15px}
+.kpi .lbl{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:#8b95a7}
+.kpi .v{font-size:21px;font-weight:800;margin-top:5px}
+.kpi .sub{font-size:12px;color:#8b95a7;margin-top:3px}.spark{margin-top:8px;width:100%}
+.chart{width:100%;height:auto;display:block}
+ul{margin:6px 0;padding-left:2px;list-style:none}
+.narrative li{padding:7px 0 7px 20px;position:relative;line-height:1.5}
+.narrative li::before{content:"";position:absolute;left:2px;top:15px;width:8px;height:8px;border-radius:3px;background:linear-gradient(135deg,#e07856,#e8a33d)}
+.flag{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;margin:8px 0;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)}
+.flag.high{border-left:4px solid #f87171}.flag.medium{border-left:4px solid #fbbf24}.flag.low{border-left:4px solid #38bdf8}.flag.info{border-left:4px solid #475569}
+.sev{font-size:10px;font-weight:850;letter-spacing:.1em;text-transform:uppercase;padding:3px 8px;border-radius:999px;flex:0 0 auto;margin-top:1px}
+.sev.high{background:rgba(248,113,113,.16);color:#f87171}.sev.medium{background:rgba(251,191,36,.16);color:#fbbf24}.sev.low{background:rgba(56,189,248,.16);color:#38bdf8}.sev.info{background:rgba(148,163,184,.16);color:#94a3b8}
+table{border-collapse:collapse;width:100%;font-size:13.5px} th{color:#8b95a7;font-weight:650;font-size:11px;letter-spacing:.08em;text-transform:uppercase;text-align:left}
+th,td{padding:7px 8px;border-bottom:1px solid rgba(255,255,255,.06)}
+tbody tr:hover{background:rgba(255,255,255,.03)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:860px){.two{grid-template-columns:1fr}.hero{grid-template-columns:1fr}}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{padding:7px 12px;border-radius:999px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);font-size:13px}
+code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;color:#fbbf24;word-break:break-all}
+a{color:#7dd3fc} .deep h3{font-size:13px;margin:14px 0 6px;color:#f1f5f9;text-transform:uppercase;letter-spacing:.06em}
+.scroll-x{overflow-x:auto}
+"""
 
 
 def render_dashboard(report):
@@ -85,12 +200,24 @@ def render_dashboard(report):
     band = report.get("band") or "n/a"
     band_class = {"Low": "low", "Medium": "med", "High": "high"}.get(band, "med")
     score = report.get("score")
+    change24 = snap.get("change_24h_pct")
+    try:
+        change24_val = float(change24)
+        move_class = "up" if change24_val >= 0 else "down"
+        move_text = _fmt_pct(change24_val)
+    except (TypeError, ValueError):
+        move_class, move_text = "med", "n/a"
+
+    if snap.get("image_url"):
+        avatar_html = f"<img class='token-logo' src='{esc(snap.get('image_url'))}' alt='{esc(symbol)} logo'>"
+    else:
+        avatar_html = f"<div class='avatar'>{esc((name or '?')[0].upper())}</div>"
 
     flags_html = "".join(
-        f"<li class='flag {esc(f.get('level'))}'><b>{esc(str(f.get('title', '')).upper())}</b>"
-        f" <span class='muted'>[{esc(f.get('level'))}]</span><br>{esc(f.get('detail'))}</li>"
+        f"<div class='flag {esc(f.get('level'))}'><span class='sev {esc(f.get('level'))}'>{esc(f.get('level'))}</span>"
+        f"<div><b>{esc(f.get('title'))}</b><br><span class='muted'>{esc(f.get('detail'))}</span></div></div>"
         for f in report.get("flags", [])
-    ) or "<li class='muted'>No flags.</li>"
+    ) or "<p class='muted'>No flags.</p>"
 
     narrative_html = "".join(f"<li>{esc(s)}</li>" for s in report.get("narrative", []))
 
@@ -108,8 +235,8 @@ def render_dashboard(report):
         pools_html = (
             f"<p class='muted'>Source: {esc(report.get('pools_source'))} · "
             f"Total reserves across pools shown: <b>{_fmt_usd(report.get('total_pool_reserve_usd'), 0)}</b></p>"
-            "<table><thead><tr><th>Pool</th><th>DEX</th><th>Reserve (USD)</th>"
-            f"<th>24h volume (USD)</th><th>Token price in pool</th></tr></thead><tbody>{rows}</tbody></table>"
+            "<div class='scroll-x'><table><thead><tr><th>Pool</th><th>DEX</th><th>Reserve (USD)</th>"
+            f"<th>24h volume (USD)</th><th>Token price in pool</th></tr></thead><tbody>{rows}</tbody></table></div>"
         )
     else:
         pools_html = "<p class='muted'>No pool data available for this token from currently configured sources.</p>"
@@ -117,11 +244,11 @@ def render_dashboard(report):
     comps = report.get("comparables") or []
     comps_html = ""
     if comps:
-        items = "".join(
-            f"<li>{esc(c.get('name'))} ({esc(c.get('symbol'))}): <b>{_fmt_pct(c.get('change_24h_pct'))}</b></li>"
+        chips = "".join(
+            f"<span class='chip'>{esc(c.get('name'))} ({esc(c.get('symbol'))}) · <b>{_fmt_pct(c.get('change_24h_pct'))}</b></span>"
             for c in comps
         )
-        comps_html = f"<section class='card'><h2>Same-category comparables (24h)</h2><ul>{items}</ul></section>"
+        comps_html = f"<section class='card'><h2>Same-category comparables (24h)</h2><div class='chips'>{chips}</div></section>"
 
     if mint.get("exists"):
         mint_rows = "".join(
@@ -134,7 +261,7 @@ def render_dashboard(report):
                 ("Program", mint.get("owner_program")),
             ]
         )
-        mint_html = f"<table><tbody>{mint_rows}</tbody></table>"
+        mint_html = f"<div class='scroll-x'><table><tbody>{mint_rows}</tbody></table></div>"
         if mint.get("note"):
             mint_html += f"<p class='muted'>{esc(mint['note'])}</p>"
     elif mint:
@@ -154,7 +281,7 @@ def render_dashboard(report):
             f"<li><b>{esc(e.get('name'))}</b>: {esc(', '.join(f'{k}={v}' for k, v in list((e.get('state') or {}).items())[:3]) or 'enabled')}</li>"
             for e in exts
         )
-        deep_parts.append(f"<p><b>Token-2022 extensions</b></p><ul>{items}</ul>")
+        deep_parts.append(f"<h3>Token-2022 extensions</h3><ul class='narrative'>{items}</ul>")
     conc = report.get("concentration") or {}
     if conc:
         supply_ui = mint.get("ui_supply") or 0
@@ -164,92 +291,87 @@ def render_dashboard(report):
             rows += (f"<tr><td>#{rank}</td><td><code>{esc(acct.get('address'))}</code></td>"
                      f"<td class='num'>{esc(acct.get('ui_amount'))}</td><td class='num'>{share:.2f}%</td></tr>")
         deep_parts.append(
-            f"<p><b>Holder concentration (token accounts)</b> — top1 {esc(conc.get('top1_pct'))}% · "
-            f"top5 {esc(conc.get('top5_pct'))}% · top10 {esc(conc.get('top10_pct'))}% · top20 {esc(conc.get('top20_pct'))}%"
-            " <span class='muted'>(accounts incl. pool vaults/CEX wallets, not unique holders)</span></p>"
-            f"<table><thead><tr><th>#</th><th>Token account</th><th>UI amount</th><th>Share</th></tr></thead><tbody>{rows}</tbody></table>"
+            f"<h3>Holder concentration (token accounts)</h3>"
+            f"<p>top1 {esc(conc.get('top1_pct'))}% · top5 {esc(conc.get('top5_pct'))}% · "
+            f"top10 {esc(conc.get('top10_pct'))}% · top20 {esc(conc.get('top20_pct'))}% "
+            "<span class='muted'>(accounts incl. pool vaults/CEX wallets, not unique holders)</span></p>"
+            f"<div class='scroll-x'><table><thead><tr><th>#</th><th>Token account</th><th>UI amount</th><th>Share</th></tr></thead><tbody>{rows}</tbody></table></div>"
         )
     creator = report.get("creator") or {}
     if creator:
         if creator.get("known"):
             deep_parts.append(
-                f"<p><b>Creator fingerprint</b> — minted by <code>{esc(creator.get('deployer'))}</code> "
+                f"<h3>Creator fingerprint</h3><p>Minted by <code>{esc(creator.get('deployer'))}</code> "
                 f"({esc(creator.get('deployer_tx_count_observed'))} signer txs observed"
                 f"{' (capped)' if creator.get('capped') else ''})</p>"
             )
         else:
-            deep_parts.append(f"<p><b>Creator fingerprint</b> <span class='muted'>unknown — {esc(creator.get('note'))}</span></p>")
+            deep_parts.append(f"<h3>Creator fingerprint</h3><p class='muted'>unknown — {esc(creator.get('note'))}</p>")
     metadata = report.get("metadata") or {}
     if metadata:
         if metadata.get("exists"):
             deep_parts.append(
-                f"<p><b>Metaplex metadata</b> — PDA <code>{esc(metadata.get('pda'))}</code>, "
+                f"<h3>Metaplex metadata</h3><p>PDA <code>{esc(metadata.get('pda'))}</code>, "
                 f"mutable: <b>{esc(metadata.get('is_mutable'))}</b>, update authority "
                 f"<code>{esc(metadata.get('update_authority'))}</code></p>"
             )
         else:
-            deep_parts.append("<p><b>Metaplex metadata</b> <span class='muted'>no metadata PDA found for this mint</span></p>")
+            deep_parts.append("<h3>Metaplex metadata</h3><p class='muted'>no metadata PDA found for this mint</p>")
     for label, detail in (report.get("authority_details") or {}).items():
         deep_parts.append(f"<p><b>{esc(label)} authority</b> is an SPL multisig: {esc(detail.get('m'))}-of-{esc(detail.get('n'))} signers</p>")
     deep_html = (
-        f"<section class='card'><h2>Deep checks — extensions, concentration, creator, metadata</h2>{''.join(deep_parts)}</section>"
+        f"<section class='card deep'><h2>Deep checks — extensions · concentration · creator · metadata</h2>{''.join(deep_parts)}</section>"
         if deep_parts else ""
     )
 
     sources_html = "".join(f"<li>{esc(s)}</li>" for s in dict.fromkeys(report.get("sources", [])))
     notes_html = "".join(f"<li>{esc(n)}</li>" for n in report.get("notes", []))
     days = report.get("days", 7)
+    sparkline = svg_sparkline(chart.get("series"))
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)} — Token due-diligence</title>
-<style>
-body{{margin:0;font-family:system-ui,Segoe UI,Roboto,sans-serif;background:#0b1220;color:#e2e8f0}}
-main{{max-width:1080px;margin:0 auto;padding:24px}}
-h1{{font-size:28px;margin:0 0 4px}} h2{{font-size:17px;margin:0 0 10px}}
-.muted{{color:#94a3b8;font-size:13px}} .num{{text-align:right;font-variant-numeric:tabular-nums}}
-.card{{background:#111a2e;border:1px solid #1e293b;border-radius:12px;padding:16px;margin:14px 0}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}}
-.kpi{{background:#111a2e;border:1px solid #1e293b;border-radius:12px;padding:14px}}
-.kpi .v{{font-size:20px;font-weight:700;margin-top:4px}}
-.pill{{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700}}
-.pill.low{{background:#14532d;color:#86efac}} .pill.med{{background:#713f12;color:#fde68a}} .pill.high{{background:#7f1d1d;color:#fecaca}}
-.score{{font-size:40px;font-weight:800}}
-table{{border-collapse:collapse;width:100%;font-size:14px}} th,td{{padding:6px 8px;border-bottom:1px solid #1e293b;text-align:left}}
-.flag{{margin:8px 0;padding-left:10px}} .flag.high{{border-left:4px solid #ef4444}} .flag.medium{{border-left:4px solid #f59e0b}} .flag.low{{border-left:4px solid #38bdf8}} .flag.info{{border-left:4px solid #475569}}
-.two{{display:grid;grid-template-columns:1fr 1fr;gap:14px}} @media(max-width:820px){{.two{{grid-template-columns:1fr}}}}
-input,select{{padding:8px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0}}
-button{{padding:8px 14px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;cursor:pointer}}
-a{{color:#38bdf8}} ul{{margin:6px 0}}
-</style></head><body><main>
-<header>
-<h1>{esc(title)}</h1>
-<p class="muted">Solana token due-diligence · query <code>{esc(report.get('query'))}</code> · last {esc(days)} day(s) · CoinGecko API + Solana RPC</p>
-<form method="GET" action="/report">
-<label>Token (CoinGecko id, ticker, or Solana mint)
-<input name="q" value="{esc(report.get('query'))}" size="42" required></label>
-<label>Days <select name="days">{''.join(f"<option {'selected' if str(days)==d else ''} value='{d}'>{d}</option>" for d in ('1','7','14','30'))}</select></label>
-<button type="submit">Run due diligence</button>
+<style>{CSS}</style></head><body><main>
+<header class="topbar">
+<div class="brand"><span class="mark">✓</span><span>TOKEN <span class="grad">DUE-DILIGENCE</span></span></div>
+<form class="search-form" method="GET" action="/report">
+<input name="q" value="{esc(report.get('query'))}" size="34" required aria-label="Token">
+<select name="days" aria-label="Days">{''.join(f"<option {'selected' if str(days)==d else ''} value='{d}'>{d}d</option>" for d in ('1','7','14','30'))}</select>
+<button type="submit">Run check</button>
 </form>
-<p class="muted">Try: <a href="/report?q=jupiter-exchange-solana&amp;days=7">Jupiter (JUP)</a> ·
-<a href="/report?q=solana&amp;days=7">Solana (SOL)</a> ·
-<a href="/report?q=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN&amp;days=7">JUP by mint address</a></p>
 </header>
 
-<section class="grid">
-<div class="kpi">Price (USD)<div class="v">{_fmt_usd(snap.get('price_usd'))}</div></div>
-<div class="kpi">Market cap<div class="v">{_fmt_usd(snap.get('market_cap_usd'), 0)}</div></div>
-<div class="kpi">24h change<div class="v">{_fmt_pct(snap.get('change_24h_pct'))}</div></div>
-<div class="kpi">Chart-window change<div class="v">{_fmt_pct(chart.get('change_pct'))}</div></div>
-<div class="kpi">Risk score<div class="v"><span class="score">{esc(score if score is not None else 'n/a')}</span>/100 {_pill(band, band_class)}</div></div>
+<section class="card hero">
+<div>
+<div class="hero-head">{avatar_html}<div>
+<h1>{esc(title)}</h1>
+<div class="muted">Solana token due-diligence · <a href="/report?q=jupiter-exchange-solana&amp;days=7">JUP</a> · <a href="/report?q=solana&amp;days=7">SOL</a> · <a href="/report?q=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN&amp;days=7">JUP by mint</a></div>
+</div></div>
+<div class="price-big">{_fmt_usd(snap.get('price_usd'))} <span class="pill {move_class}">{move_text} 24h</span></div>
+<div class="meta-row">
+<div><div class="lbl">Market cap</div><div class="val">{_fmt_usd(snap.get('market_cap_usd'), 0)}</div></div>
+<div><div class="lbl">Rank</div><div class="val">#{esc(snap.get('rank') or 'n/a')}</div></div>
+<div><div class="lbl">Query</div><div class="val">{esc(report.get('query'))}</div></div>
+<div><div class="lbl">Window</div><div class="val">last {esc(days)} day(s)</div></div>
+</div>
+</div>
+<div>{svg_risk_gauge(score, band)}{_pill(band + ' risk', band_class)}</div>
 </section>
 
-<section class="card"><h2>Price — last {esc(days)} day(s) (CoinGecko market_chart)</h2>{svg_price_chart(chart.get('series'))}</section>
+<section class="grid">
+<div class="kpi"><div class="lbl">Market cap</div><div class="v">{_fmt_usd(snap.get('market_cap_usd'), 0)}</div><div class="sub">CoinGecko snapshot</div></div>
+<div class="kpi"><div class="lbl">24h volume</div><div class="v">{_fmt_usd(snap.get('volume_24h_usd'), 0)}</div><div class="sub">across tracked venues</div></div>
+<div class="kpi"><div class="lbl">Window change</div><div class="v">{_fmt_pct(chart.get('change_pct'))}</div>{sparkline}<div class="sub">last {esc(days)} day(s)</div></div>
+<div class="kpi"><div class="lbl">Top pool reserves</div><div class="v">{_fmt_usd(report.get('total_pool_reserve_usd'), 0)}</div><div class="sub">top DEX pools tracked</div></div>
+</section>
 
-<section class="card"><h2>What's happening (grounded summary)</h2><ul>{narrative_html or "<li class='muted'>No narrative available.</li>"}</ul></section>
+<section class="card"><h2>Price — last {esc(days)} day(s)</h2>{svg_price_chart(chart.get('series'))}</section>
 
-<section class="card"><h2>Risk flags</h2><ul>{flags_html}</ul>
+<section class="card"><h2>What's happening</h2><ul class="narrative">{narrative_html or "<li class='muted'>No narrative available.</li>"}</ul></section>
+
+<section class="card"><h2>Risk flags</h2>{flags_html}
 <p class="muted">Heuristic: high=25, medium=10, low=3, info=0 (cap 100). Every point is explained by a flag above.</p></section>
 
 <div class="two">

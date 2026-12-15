@@ -40,7 +40,9 @@ class TestDashboard(unittest.TestCase):
         self.assertIn("Market data via", html_doc)
         self.assertIn("coingecko.com/en/api", html_doc)
         self.assertIn("not financial advice", html_doc)
-        self.assertIn(">3</span>/100", html_doc)
+        self.assertIn("class='gauge-score'>3</text>", html_doc)
+        self.assertIn("hero", html_doc)
+        self.assertIn("priceFill", html_doc)  # gradient area chart
 
     def test_escapes_malicious_token_name(self):
         rep = fixture_report()

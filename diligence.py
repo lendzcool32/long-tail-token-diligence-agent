@@ -108,7 +108,7 @@ class CoingeckoClient:
         digest = hashlib.sha256(url.encode("utf-8")).hexdigest()
         return os.path.join(self.cache_dir, digest + ".json")
 
-    def _get(self, path, params=None):
+    def _get(self, path, params=None, timeout=20, retries=2):
         qs = urllib.parse.urlencode(params or {})
         url = f"{self.base_url}{path}" + (f"?{qs}" if qs else "")
         if self.cache_dir and self.cache_ttl > 0:
@@ -119,7 +119,7 @@ class CoingeckoClient:
                         return json.load(fh)
             except (OSError, ValueError):
                 pass
-        data = http_json(url, headers=self._headers())
+        data = http_json(url, headers=self._headers(), timeout=timeout, retries=retries)
         if self.cache_dir and self.cache_ttl > 0:
             try:
                 os.makedirs(self.cache_dir, exist_ok=True)
@@ -156,6 +156,8 @@ class CoingeckoClient:
         )
 
     def category_markets(self, category_slug, per_page=5, vs_currency="usd"):
+        # Best-effort context only: short timeout, no retries (this endpoint
+        # occasionally takes ~60s upstream; it must never stall a report).
         return self._get(
             "/coins/markets",
             {
@@ -165,6 +167,8 @@ class CoingeckoClient:
                 "page": 1,
                 "sparkline": "false",
             },
+            timeout=8,
+            retries=0,
         )
 
     def onchain_token(self, network, address):
@@ -242,25 +246,21 @@ class SolanaClient:
         return result.get("value")
 
     def largest_accounts(self, mint_address):
-        # Public RPC rate-limits this heavy call aggressively (HTTP 429);
-        # retry with growing waits before degrading to "unavailable".
-        last_exc = None
-        for attempt, wait in enumerate((0, 5, 15)):
-            if wait:
-                time.sleep(wait)
-            try:
-                payload = self.rpc(
-                    "getTokenLargestAccounts",
-                    [mint_address, {"commitment": "finalized"}],
-                )
-                return parse_largest_accounts(payload)
-            except ApiError as exc:
-                last_exc = exc
-                if "429" not in str(exc) and "Too many requests" not in str(exc):
-                    raise
-        raise last_exc
+        # Public RPC rate-limits this heavy call aggressively (HTTP 429 after
+        # ~15s of server time per attempt). Fast-fail instead: one attempt,
+        # short timeout, no retries — degradation is honestly labelled in
+        # the report, and keyed users get CoinGecko top_holders instead.
+        payload = http_json(
+            self.rpc_url,
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 1, "method": "getTokenLargestAccounts",
+                  "params": [mint_address, {"commitment": "finalized"}]},
+            timeout=6,
+            retries=0,
+        )
+        return parse_largest_accounts(payload)
 
-    def signatures_paged(self, address, max_pages=3, limit=1000):
+    def signatures_paged(self, address, max_pages=2, limit=250):
         """Newest-first signatures, following `before` up to max_pages.
 
         Returns (signatures, reached_end). reached_end is True only when a
@@ -296,7 +296,7 @@ class SolanaClient:
                "creation_signature": None, "deployer_tx_count_observed": None,
                "deployer_first_seen": None, "capped": True}
         try:
-            sigs, reached_end = self.signatures_paged(mint_address, max_pages=3)
+            sigs, reached_end = self.signatures_paged(mint_address, max_pages=2)
         except ApiError:
             return out
         if not sigs or not reached_end:
@@ -319,10 +319,10 @@ class SolanaClient:
         out["deployer"] = payer
         out["known"] = True
         try:
-            dsigs = self.rpc("getSignaturesForAddress", [payer, {"limit": 1000}]).get("result") or []
+            dsigs = self.rpc("getSignaturesForAddress", [payer, {"limit": 100}]).get("result") or []
             out["deployer_tx_count_observed"] = len(dsigs)
-            out["capped"] = len(dsigs) >= 1000
-            if dsigs and len(dsigs) < 1000:
+            out["capped"] = len(dsigs) >= 100
+            if dsigs and len(dsigs) < 100:
                 out["deployer_first_seen"] = dsigs[-1].get("blockTime")
         except ApiError:
             pass
@@ -370,6 +370,7 @@ _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _B58_INDEX = {c: i for i, c in enumerate(_B58_ALPHABET)}
 METADATA_PROGRAM_ID = "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s"
 _ED25519_P = 2**255 - 19
+_ED25519_D = (-121665 * pow(121666, _ED25519_P - 2, _ED25519_P)) % _ED25519_P
 
 
 def b58decode(text):
@@ -403,7 +404,7 @@ def _is_on_curve(point_bytes):
     if y >= _ED25519_P:
         return False
     # x^2 = (y^2 - 1) / (d*y^2 + 1) mod p ; on curve iff x^2 is a QR mod p
-    d = (-121665 * pow(121666, _ED25519_P - 2, _ED25519_P)) % _ED25519_P
+    d = _ED25519_D
     y2 = y * y % _ED25519_P
     x2 = (y2 - 1) * pow(d * y2 + 1, _ED25519_P - 2, _ED25519_P) % _ED25519_P
     if x2 == 0:
@@ -738,6 +739,8 @@ def extract_snapshot(detail):
         if isinstance(links.get("repos_url"), dict) else None,
         "dev_commits_last_4_weeks": commits_4w,
         "genesis_date": detail.get("genesis_date"),
+        "image_url": ((detail.get("image") or {}).get("large") or (detail.get("image") or {}).get("small"))
+        if isinstance(detail.get("image"), dict) else None,
     }
 
 
@@ -1087,7 +1090,7 @@ def build_report(query, cg_client, sol_client, days=7):
             report["notes"].append(f"Market chart unavailable: {exc}")
         # Same-category comparables (best-effort; cap attempts so one slow
         # upstream category endpoint can never hang the whole report).
-        for category in (snapshot.get("categories") or [])[:3]:
+        for category in (snapshot.get("categories") or [])[:2]:
             slug = slugify(category)
             if not slug:
                 continue
@@ -1125,74 +1128,102 @@ def build_report(query, cg_client, sol_client, days=7):
             "Solana mint checks skipped."
         )
 
-    # Deep checks (all best-effort, honestly labelled on failure):
-    # holder concentration, creator fingerprint, metadata mutability,
-    # and multisig authority structure.
+    # Deep checks + pools run CONCURRENTLY (independent RPC/API calls):
+    # one slow upstream must never serially stall the whole report.
+    # All best-effort, honestly labelled on failure; never fabricated.
     if mint_address:
+        from concurrent.futures import ThreadPoolExecutor
+
         supply_ui = (report["mint"] or {}).get("ui_supply")
         supply_raw = (report["mint"] or {}).get("supply_raw")
-        found_concentration = False
-        if cg_client.api_key:
-            try:
-                th_accounts, th_conc = parse_top_holders(
-                    cg_client.onchain_top_holders("solana", mint_address), supply_raw=supply_raw
-                )
-                if th_conc:
-                    report["largest_accounts"] = th_accounts[:10]
-                    report["concentration"] = th_conc
-                    report["concentration_source"] = "CoinGecko Onchain top_holders API"
-                    found_concentration = True
-            except ApiError as exc:
-                report["notes"].append(f"CoinGecko top_holders unavailable ({exc}); falling back to Solana RPC.")
-        if not found_concentration:
+        mint_block = report["mint"] or {}
+
+        def _task_concentration():
+            notes = []
+            if cg_client.api_key:
+                try:
+                    th_accounts, th_conc = parse_top_holders(
+                        cg_client.onchain_top_holders("solana", mint_address), supply_raw=supply_raw
+                    )
+                    if th_conc:
+                        return th_accounts[:10], th_conc, "CoinGecko Onchain top_holders API", notes
+                except ApiError as exc:
+                    notes.append(f"CoinGecko top_holders unavailable ({exc}); falling back to Solana RPC.")
             try:
                 largest_all = sol_client.largest_accounts(mint_address)
                 if largest_all:
-                    report["largest_accounts"] = largest_all[:10]
-                    report["concentration"] = concentration_stats(largest_all, supply_ui)
-                    report["concentration_source"] = "Solana RPC getTokenLargestAccounts (token accounts incl. vaults)"
+                    return (largest_all[:10], concentration_stats(largest_all, supply_ui),
+                            "Solana RPC getTokenLargestAccounts (token accounts incl. vaults)", notes)
             except ApiError as exc:
-                report["notes"].append(f"Largest-accounts lookup unavailable: {exc}")
-        try:
-            report["creator"] = sol_client.deployer_info(mint_address)
-        except (ApiError, ValueError, KeyError, TypeError) as exc:
-            report["notes"].append(f"Creator trace unavailable: {exc}")
-        try:
-            report["metadata"] = sol_client.metadata_info(mint_address)
-        except (ApiError, ValueError) as exc:
-            report["notes"].append(f"Metadata PDA lookup unavailable: {exc}")
-        mint_block = report["mint"] or {}
-        for label, addr in (("mint", mint_block.get("mint_authority")), ("freeze", mint_block.get("freeze_authority"))):
-            detail = sol_client.authority_detail(addr) if addr else None
-            if detail:
-                report["authority_details"][label] = detail
+                notes.append(f"Largest-accounts lookup unavailable: {exc}")
+            return [], None, None, notes
 
-    # Pool / liquidity depth: CoinGecko onchain API when a key is set,
-    # labelled GeckoTerminal public fallback otherwise. Never fabricated:
-    # if both fail, pools stay empty and the memo says so.
-    if mint_address:
-        pools = []
-        source = None
-        if cg_client.api_key:
+        def _task_creator():
             try:
-                pools = parse_pools(cg_client.onchain_pools("solana", mint_address), mint_address)
-                if pools:
-                    source = "CoinGecko Onchain API (/onchain/networks/solana/tokens/{address}/pools)"
-            except ApiError as exc:
-                report["notes"].append(f"CoinGecko onchain pools unavailable ({exc}); using fallback.")
-        if not pools:
+                return sol_client.deployer_info(mint_address), []
+            except (ApiError, ValueError, KeyError, TypeError) as exc:
+                return None, [f"Creator trace unavailable: {exc}"]
+
+        def _task_metadata():
             try:
-                pools = GeckoTerminalClient().top_pools(mint_address, limit=10)
-                if pools:
-                    source = "GeckoTerminal public API (CoinGecko) — no CoinGecko key used for pools"
-            except ApiError as exc:
-                report["notes"].append(f"Pool data unavailable from both sources: {exc}")
-        if pools:
-            report["pools"] = pools[:10]
-            report["pools_source"] = source
-            total = sum(p["reserve_usd"] or 0 for p in report["pools"])
-            report["total_pool_reserve_usd"] = total
-            report["sources"].append(f"Top pools via {source}")
+                return sol_client.metadata_info(mint_address), []
+            except (ApiError, ValueError) as exc:
+                return None, [f"Metadata PDA lookup unavailable: {exc}"]
+
+        def _task_authority_details():
+            details = {}
+            for label, addr in (("mint", mint_block.get("mint_authority")),
+                                ("freeze", mint_block.get("freeze_authority"))):
+                detail = sol_client.authority_detail(addr) if addr else None
+                if detail:
+                    details[label] = detail
+            return details
+
+        def _task_pools():
+            notes = []
+            pools = []
+            source = None
+            if cg_client.api_key:
+                try:
+                    pools = parse_pools(cg_client.onchain_pools("solana", mint_address), mint_address)
+                    if pools:
+                        source = "CoinGecko Onchain API (/onchain/networks/solana/tokens/{address}/pools)"
+                except ApiError as exc:
+                    notes.append(f"CoinGecko onchain pools unavailable ({exc}); using fallback.")
+            if not pools:
+                try:
+                    pools = GeckoTerminalClient().top_pools(mint_address, limit=10)
+                    if pools:
+                        source = "GeckoTerminal public API (CoinGecko) — no CoinGecko key used for pools"
+                except ApiError as exc:
+                    notes.append(f"Pool data unavailable from both sources: {exc}")
+            return pools, source, notes
+
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            fut_conc = executor.submit(_task_concentration)
+            fut_creator = executor.submit(_task_creator)
+            fut_metadata = executor.submit(_task_metadata)
+            fut_auth = executor.submit(_task_authority_details)
+            fut_pools = executor.submit(_task_pools)
+            largest_accounts, concentration, conc_source, conc_notes = fut_conc.result()
+            report["largest_accounts"] = largest_accounts
+            report["concentration"] = concentration
+            report["concentration_source"] = conc_source
+            report["notes"].extend(conc_notes)
+            creator, creator_notes = fut_creator.result()
+            report["creator"] = creator
+            report["notes"].extend(creator_notes)
+            metadata, metadata_notes = fut_metadata.result()
+            report["metadata"] = metadata
+            report["notes"].extend(metadata_notes)
+            report["authority_details"] = fut_auth.result()
+            pools, pools_source, pools_notes = fut_pools.result()
+            report["notes"].extend(pools_notes)
+            if pools:
+                report["pools"] = pools[:10]
+                report["pools_source"] = pools_source
+                report["total_pool_reserve_usd"] = sum(p["reserve_usd"] or 0 for p in report["pools"])
+                report["sources"].append(f"Top pools via {pools_source}")
 
     flags = risk_flags(
         snapshot,
@@ -1283,7 +1314,7 @@ def build_narrative(report):
         sentences.append(
             f"The mint was created on {created_date} by wallet {creator.get('deployer')} "
             f"({creator.get('deployer_tx_count_observed')} observed transactions"
-            f"{', capped at 1000+' if creator.get('capped') else ''})."
+            f"{' (capped page)' if creator.get('capped') else ''})."
         )
     concentration = report.get("concentration") or {}
     if concentration.get("top10_pct") is not None:

@@ -20,117 +20,34 @@
       "Unichain Ecosystem"
     ],
     "solana_mint": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
-    "price_usd": 0.200992,
-    "market_cap_usd": 667185626,
-    "rank": 81,
+    "price_usd": 0.180719,
+    "market_cap_usd": 600454147,
+    "rank": 83,
     "ath_usd": 2.0,
     "ath_date": "2024-01-31T07:02:47.000Z",
-    "change_24h_pct": -0.31969,
-    "change_7d_pct": -5.8367,
-    "volume_24h_usd": 37860573,
+    "change_24h_pct": -10.58204,
+    "change_7d_pct": -9.60913,
+    "volume_24h_usd": 31561974,
     "circulating_supply": 3319369204.37,
-    "total_supply": 6861485413.205723,
-    "fdv_usd": 1379142892,
+    "total_supply": 6861485413.038995,
+    "fdv_usd": 1241201902,
     "max_supply": 10000000000.0,
     "homepage": null,
     "twitter": "JupiterExchange",
     "github": "https://github.com/jup-ag",
     "dev_commits_last_4_weeks": 0,
-    "genesis_date": null
+    "genesis_date": null,
+    "image_url": "https://coin-images.coingecko.com/coins/images/34188/large/jup.png?1704266489"
   },
   "chart": {
     "points": 169,
-    "first_usd": 0.21404969641108887,
-    "last_usd": 0.20114748238704314,
-    "change_pct": -6.027672190324738,
-    "high_usd": 0.21412133151421822,
-    "low_usd": 0.18655199643864098,
-    "range_pct": 12.879875812871747,
+    "first_usd": 0.199600860397399,
+    "last_usd": 0.18054733420254906,
+    "change_pct": -9.5458136587763,
+    "high_usd": 0.20867512142893,
+    "low_usd": 0.18054733420254906,
+    "range_pct": 14.092017023563624,
     "series": [
-      [
-        1796616000000.0,
-        0.21404969641108887
-      ],
-      [
-        1796619600000.0,
-        0.21412133151421822
-      ],
-      [
-        1796623200000.0,
-        0.2122302147498771
-      ],
-      [
-        1796626800000.0,
-        0.2117538019610552
-      ],
-      [
-        1796630400000.0,
-        0.21068736944070873
-      ],
-      [
-        1796634000000.0,
-        0.21288391516718463
-      ],
-      [
-        1796637600000.0,
-        0.2132520035308253
-      ],
-      [
-        1796641200000.0,
-        0.21244975559040366
-      ],
-      [
-        1796644800000.0,
-        0.2135096440424614
-      ],
-      [
-        1796648400000.0,
-        0.20807308374179628
-      ],
-      [
-        1796652000000.0,
-        0.20628531377431786
-      ],
-      [
-        1796655600000.0,
-        0.2058034460613484
-      ],
-      [
-        1796659200000.0,
-        0.20838390982246613
-      ],
-      [
-        1796662800000.0,
-        0.20229356026316733
-      ],
-      [
-        1796666400000.0,
-        0.20225985463193988
-      ],
-      [
-        1796670000000.0,
-        0.20165084318916673
-      ],
-      [
-        1796673600000.0,
-        0.2018334101706833
-      ],
-      [
-        1796677200000.0,
-        0.20172581428947678
-      ],
-      [
-        1796680800000.0,
-        0.20206449760091647
-      ],
-      [
-        1796684400000.0,
-        0.20017197221574132
-      ],
-      [
-        1796688000000.0,
-        0.1999305358575404
-      ],
       [
         1796691600000.0,
         0.199600860397399
@@ -720,24 +637,108 @@
         0.20209870470901634
       ],
       [
-        1797219550000.0,
-        0.20114748238704314
+        1797220800000.0,
+        0.20235251011882124
       ],
       [
-        1797219550000.0,
-        0.20114748238704314
+        1797224400000.0,
+        0.20296514354643364
+      ],
+      [
+        1797228000000.0,
+        0.20191706313859092
+      ],
+      [
+        1797231600000.0,
+        0.20186319379320292
+      ],
+      [
+        1797235200000.0,
+        0.20101089889858428
+      ],
+      [
+        1797238800000.0,
+        0.1996804148434297
+      ],
+      [
+        1797242400000.0,
+        0.20126749438766037
+      ],
+      [
+        1797246000000.0,
+        0.20024545106336186
+      ],
+      [
+        1797249600000.0,
+        0.19899032050451623
+      ],
+      [
+        1797253200000.0,
+        0.1985996497605444
+      ],
+      [
+        1797256800000.0,
+        0.19966340263152813
+      ],
+      [
+        1797260400000.0,
+        0.19829089141022235
+      ],
+      [
+        1797264000000.0,
+        0.19693828817619682
+      ],
+      [
+        1797267600000.0,
+        0.1955540646640381
+      ],
+      [
+        1797271200000.0,
+        0.19513113470625085
+      ],
+      [
+        1797274800000.0,
+        0.1951942243864044
+      ],
+      [
+        1797278400000.0,
+        0.19376282522713367
+      ],
+      [
+        1797282000000.0,
+        0.19183038878234562
+      ],
+      [
+        1797285600000.0,
+        0.19093456203847195
+      ],
+      [
+        1797289200000.0,
+        0.18702921480559329
+      ],
+      [
+        1797292800000.0,
+        0.18828703472226938
+      ],
+      [
+        1797294320000.0,
+        0.18054733420254906
+      ],
+      [
+        1797294320000.0,
+        0.18054733420254906
       ]
     ],
-    "daily_return_stdev_pct": 0.8747005765336765
+    "daily_return_stdev_pct": 0.8941251208777737
   },
   "mint": {
     "exists": true,
     "owner_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
     "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
     "extensions": [],
-    "supply_raw": "6861485325994757",
+    "supply_raw": "6861485325827470",
     "decimals": 6,
-    "ui_supply": 6861485325.994757,
+    "ui_supply": 6861485325.82747,
     "mint_authority": null,
     "freeze_authority": null
   },
@@ -772,201 +773,201 @@
     {
       "name": "JUP / SOL",
       "dex": "meteora",
-      "reserve_usd": 1373437.2961,
-      "volume24h_usd": 649778.026496487,
-      "price_usd": 0.2013013137,
+      "reserve_usd": 1264131.3742,
+      "volume24h_usd": 620821.719851375,
+      "price_usd": 0.1818385476,
       "is_base": true,
       "created_at": "2024-03-19T03:11:43Z",
-      "fdv_usd": 1381226010.05602,
+      "fdv_usd": 1247682526.02718,
       "txns_h24": {
-        "buys": 543,
-        "sells": 410,
-        "buyers": 131,
-        "sellers": 128,
-        "unique_traders": 192
+        "buys": 432,
+        "sells": 525,
+        "buyers": 86,
+        "sellers": 95,
+        "unique_traders": 148
       }
     },
     {
       "name": "JUP / SOL",
       "dex": "orca",
-      "reserve_usd": 413867.9755,
-      "volume24h_usd": 475366.740431232,
-      "price_usd": 0.2011965713,
+      "reserve_usd": 385197.0361,
+      "volume24h_usd": 993242.149839313,
+      "price_usd": 0.1817472759,
       "is_base": true,
       "created_at": "2026-05-01T00:00:03Z",
-      "fdv_usd": 1380507321.61541,
+      "fdv_usd": 1247056266.59697,
       "txns_h24": {
-        "buys": 4233,
-        "sells": 4082,
-        "buyers": 843,
-        "sellers": 845,
-        "unique_traders": 1473
+        "buys": 6166,
+        "sells": 4756,
+        "buyers": 1024,
+        "sellers": 557,
+        "unique_traders": 1380
       }
     },
     {
       "name": "JUP / JitoSOL",
       "dex": "meteora",
-      "reserve_usd": 296265.9308,
-      "volume24h_usd": 20709.4889300829,
-      "price_usd": 0.2039167995,
+      "reserve_usd": 276635.0055,
+      "volume24h_usd": 34688.6611167175,
+      "price_usd": 0.1825794599,
       "is_base": true,
       "created_at": "2024-03-19T03:11:43Z",
-      "fdv_usd": 1399172127.49307,
+      "fdv_usd": 1252766284.90136,
       "txns_h24": {
-        "buys": 129,
-        "sells": 114,
-        "buyers": 38,
-        "sellers": 40,
-        "unique_traders": 60
+        "buys": 81,
+        "sells": 194,
+        "buyers": 26,
+        "sellers": 45,
+        "unique_traders": 56
       }
     },
     {
       "name": "JUP / USDC",
       "dex": "meteora",
-      "reserve_usd": 173747.9831,
-      "volume24h_usd": 87824.6249152557,
-      "price_usd": 0.2012457905,
+      "reserve_usd": 161375.7456,
+      "volume24h_usd": 99716.2539389794,
+      "price_usd": 0.1818824737,
       "is_base": true,
       "created_at": "2024-05-27T22:12:00Z",
-      "fdv_usd": 1380845038.43397,
+      "fdv_usd": 1247983924.31775,
       "txns_h24": {
-        "buys": 256,
-        "sells": 225,
-        "buyers": 90,
-        "sellers": 82,
-        "unique_traders": 141
+        "buys": 245,
+        "sells": 325,
+        "buyers": 84,
+        "sellers": 120,
+        "unique_traders": 165
       }
     },
     {
       "name": "JUP / SOL",
       "dex": "meteora",
-      "reserve_usd": 159974.5053,
-      "volume24h_usd": 61712.0184298452,
-      "price_usd": 0.2021732472,
+      "reserve_usd": 150545.5782,
+      "volume24h_usd": 60247.2228639189,
+      "price_usd": 0.1820209545,
       "is_base": true,
       "created_at": "2024-04-24T11:12:00Z",
-      "fdv_usd": 1387208768.97151,
+      "fdv_usd": 1248934108.29486,
       "txns_h24": {
-        "buys": 286,
-        "sells": 270,
-        "buyers": 120,
-        "sellers": 101,
-        "unique_traders": 193
+        "buys": 204,
+        "sells": 358,
+        "buyers": 83,
+        "sellers": 122,
+        "unique_traders": 175
       }
     },
     {
       "name": "JUP / bSOL",
       "dex": "meteora",
-      "reserve_usd": 155524.6676,
-      "volume24h_usd": 19232.2071514772,
-      "price_usd": 0.2023095435,
+      "reserve_usd": 146202.2305,
+      "volume24h_usd": 34912.4555484381,
+      "price_usd": 0.1840453666,
       "is_base": true,
       "created_at": "2024-03-19T03:11:43Z",
-      "fdv_usd": 1388143964.03395,
+      "fdv_usd": 1262824582.21244,
       "txns_h24": {
-        "buys": 57,
-        "sells": 153,
-        "buyers": 27,
-        "sellers": 44,
-        "unique_traders": 58
+        "buys": 124,
+        "sells": 260,
+        "buyers": 36,
+        "sellers": 57,
+        "unique_traders": 74
       }
     },
     {
       "name": "MET / JUP",
       "dex": "meteora",
-      "reserve_usd": 109515.2534,
-      "volume24h_usd": 12094.1087595246,
+      "reserve_usd": 104707.3916,
+      "volume24h_usd": 16320.0825932973,
       "price_usd": null,
       "is_base": false,
       "created_at": "2025-10-25T12:43:00Z",
-      "fdv_usd": 1390568291.12807,
+      "fdv_usd": 1241382742.03046,
       "txns_h24": {
-        "buys": 49,
-        "sells": 30,
-        "buyers": 25,
-        "sellers": 18,
-        "unique_traders": 37
+        "buys": 46,
+        "sells": 100,
+        "buyers": 23,
+        "sellers": 37,
+        "unique_traders": 50
       }
     },
     {
       "name": "JUP / USDC",
       "dex": "meteora",
-      "reserve_usd": 78279.9759,
-      "volume24h_usd": 776.3458278617,
-      "price_usd": 0.2024213392,
+      "reserve_usd": 73084.389,
+      "volume24h_usd": 725.930141964,
+      "price_usd": 0.1846782868,
       "is_base": true,
       "created_at": "2024-03-19T03:11:43Z",
-      "fdv_usd": 1388911048.58901,
+      "fdv_usd": 1267167354.87716,
       "txns_h24": {
-        "buys": 11,
-        "sells": 8,
-        "buyers": 11,
-        "sellers": 8,
-        "unique_traders": 18
+        "buys": 4,
+        "sells": 18,
+        "buyers": 4,
+        "sellers": 17,
+        "unique_traders": 20
       }
     },
     {
       "name": "JUP / USDC",
       "dex": "zerofi",
-      "reserve_usd": 57329.3303,
-      "volume24h_usd": 366495.493353853,
-      "price_usd": 0.2013728203,
+      "reserve_usd": 54558.8536,
+      "volume24h_usd": 157539.814260505,
+      "price_usd": 0.1813560182,
       "is_base": true,
       "created_at": "2026-06-16T00:25:35Z",
-      "fdv_usd": 1381716651.54263,
+      "fdv_usd": 1244371657.6298,
       "txns_h24": {
-        "buys": 2621,
-        "sells": 1010,
-        "buyers": 1102,
-        "sellers": 600,
-        "unique_traders": 1625
+        "buys": 693,
+        "sells": 1143,
+        "buyers": 414,
+        "sellers": 567,
+        "unique_traders": 947
       }
     },
     {
       "name": "JUP / USDC",
       "dex": "orca",
-      "reserve_usd": 38687.0205,
-      "volume24h_usd": 154437.835260958,
-      "price_usd": 0.2016428826,
+      "reserve_usd": 37172.0455,
+      "volume24h_usd": 128233.666149053,
+      "price_usd": 0.1816403064,
       "is_base": true,
       "created_at": "2026-05-01T00:00:03Z",
-      "fdv_usd": 1383569680.05118,
+      "fdv_usd": 1246322296.94241,
       "txns_h24": {
-        "buys": 4613,
-        "sells": 4841,
-        "buyers": 1031,
-        "sellers": 1161,
-        "unique_traders": 1937
+        "buys": 5620,
+        "sells": 4285,
+        "buyers": 1308,
+        "sellers": 970,
+        "unique_traders": 2027
       }
     }
   ],
   "pools_source": "GeckoTerminal public API (CoinGecko) \u2014 no CoinGecko key used for pools",
-  "total_pool_reserve_usd": 2856629.9384999997,
+  "total_pool_reserve_usd": 2653609.6498,
   "comparables": [
     {
       "name": "BNB",
       "symbol": "BNB",
-      "change_24h_pct": -1.72087
+      "change_24h_pct": -3.72836
     },
     {
       "name": "Hyperliquid",
       "symbol": "HYPE",
-      "change_24h_pct": 0.48846
+      "change_24h_pct": -2.44435
     },
     {
       "name": "LEO Token",
       "symbol": "LEO",
-      "change_24h_pct": -3.53658
+      "change_24h_pct": -1.5116
     },
     {
       "name": "WhiteBIT Coin",
       "symbol": "WBT",
-      "change_24h_pct": -1.1534
+      "change_24h_pct": -5.01702
     },
     {
       "name": "Uniswap",
       "symbol": "UNI",
-      "change_24h_pct": 1.46033
+      "change_24h_pct": -5.30769
     }
   ],
   "onchain_note": null,
@@ -997,9 +998,9 @@
       "detail": "Locked/unreleased supply remains; check unlock schedule."
     },
     {
-      "level": "low",
-      "title": "90% below all-time high",
-      "detail": "ATH $2.0000 vs now $0.2010."
+      "level": "medium",
+      "title": "91% below all-time high",
+      "detail": "ATH $2.0000 (2024-01-31T07:02:47.000Z) vs now $0.1807."
     },
     {
       "level": "info",
@@ -1012,14 +1013,14 @@
       "detail": "Update authority 61aq585V8cR2sZBeawJFt2NPqmN7zDi1sws4KLs5xHXV can change name/symbol/URI after launch."
     }
   ],
-  "score": 16,
-  "band": "Low",
+  "score": 23,
+  "band": "Medium",
   "narrative": [
-    "Jupiter is outperforming its CoinGecko category average over 24h (-0.32% vs -0.89% average across 5 comparables).",
-    "Over the 7-day chart window it changed -6.03% with an intra-window range of 12.9% of the starting price.",
-    "Across its top 10 DEX pools, $2,856,630 of reserves are tracked (GeckoTerminal public API (CoinGecko) \u2014 no CoinGecko key used for pools).",
+    "Jupiter is underperforming its CoinGecko category average over 24h (-10.58% vs -3.60% average across 5 comparables).",
+    "Over the 7-day chart window it changed -9.55% with an intra-window range of 14.1% of the starting price.",
+    "Across its top 10 DEX pools, $2,653,610 of reserves are tracked (GeckoTerminal public API (CoinGecko) \u2014 no CoinGecko key used for pools).",
     "On Solana, neither mint nor freeze authority is set on this mint \u2014 supply and balances cannot be expanded or frozen by an authority key.",
-    "The price sits 90% below its all-time high of $2.0000.",
+    "The price sits 91% below its all-time high of $2.0000.",
     "Token metadata is mutable by update authority 61aq585V8cR2sZBeawJFt2NPqmN7zDi1sws4KLs5xHXV \u2014 name, symbol and URI can be changed after launch.",
     "The oldest of its top pools dates to 2024-03-19.",
     "No cause for any move is asserted here \u2014 these figures describe what the data shows, with sources listed below."
