@@ -27,9 +27,10 @@ python -m unittest -v        # 80+ tests
 Optional: copy `.env.example` to `.env` and add a free CoinGecko Demo key
 (`COINGECKO_API_KEY`) for higher limits + onchain pool/token endpoints.
 Set `COINGECKO_TIER=pro` with a Pro/Analyst key to route to
-`pro-api.coingecko.com` with the `x-cg-pro-api-key` header. Every upstream
-call is recorded in a per-report provenance log (endpoint, cached/live,
-timestamp) shipped in the JSON report and the dashboard sources card.
+`pro-api.coingecko.com` with the `x-cg-pro-api-key` header. CoinGecko,
+Solana RPC, GeckoTerminal and Jupiter calls are recorded in a per-report
+provenance log (endpoint, cached/live, timestamp — failures included)
+shipped in the JSON report and the dashboard sources card.
 Without a key the core report still works on public rate limits (some onchain sections degrade to labelled notes, and `/report?demo=1` gives an instant offline SAMPLE report); affected
 sections say so explicitly instead of showing invented numbers.
 
@@ -156,7 +157,7 @@ delegate / transfer hook / default-frozen = high, transfer fees by size,
 pausable, mint-close authority); **FDV ≥10×/≥3× market cap** dilution;
 **young pool** (<7d oldest top pool) and **young mint** (<7d/<30d) ages;
 **volume >5× reserves** churn heuristic; extreme buy/sell imbalance;
-**top-10 account concentration** (labelled upper bound); **fresh deployer
+**top-10 account concentration** (owner-classified wallet share when available, raw upper-bound otherwise); **fresh deployer
 wallet**; **mutable metadata** (Metaplex PDA or Token-2022 update authority);
 no homepage/socials. The memo prints the flag behind every point — if a
 flag is wrong, you can see exactly why it fired.
@@ -172,7 +173,7 @@ title sequence — play it, then cut to the terminal).
 | 0:10–0:50 | Dashboard **SAMPLE demo** (`/report?demo=1` — instant, no API roulette): gauge, flags-first, KPI cards, chart | "Flags explain the score before you scroll; every number is sourced" |
 | 0:50–1:20 | Scroll SAMPLE: narrative + pools + deep checks (classification, mutable metadata, Jupiter exit) | "Even Jupiter's metadata is mutable — deep checks catch what price charts miss" |
 | 1:20–1:50 | **Live** CLI one shot: `python agent.py bonk` (may take ~10s; if rate-limited, say so on camera and cut to `--sample`) | "Same engine, live data, honest failures — never a substituted token" |
-| 1:50–2:20 | Swap price-guard presets on the dashboard: Bad quote +8% → BLOCK, then Safe −1% → ALLOW | "It doesn't just score tokens — it gates the trade" |
+| 1:50–2:20 | Swap price-guard presets on the dashboard: Bad quote +8% → WARN (deviation flagged), hero 0.24 quote → BLOCK, Safe −1% → ALLOW | "It doesn't just score tokens — it gates the trade" |
 | 2:20–2:40 | Bonus surfaces, pick one: MCP `tools/list` or Blink `dial.to` link or wallet check | "Other agents can call it; wallets can open it as a Blink" |
 | 2:40–3:00 | `python -m unittest -v` → 80+ OK; attribution footer | "Judge-runnable from this README, zero installs, works offline in demo mode" |
 

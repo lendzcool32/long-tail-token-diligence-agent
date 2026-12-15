@@ -129,10 +129,14 @@ def _is_number(v):
 
 
 def _clamp_days(v):
-    """Strict days: None->7 default; invalid types -> None (caller errors -32602)."""
+    """Strict days: None->7 default; invalid/non-finite/non-integer -> None."""
     if v is None:
         return 7
     if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    if v != v or v in (float("inf"), float("-inf")):
+        return None
+    if isinstance(v, float) and not v.is_integer():
         return None
     return min(90, max(1, int(v)))
 
@@ -193,7 +197,7 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
                 return fail(-32602, "arguments must be an object")
             if name == "analyze_token":
                 _q_raw = args.get("query")
-                if not isinstance(_q_raw, str) or not _q_raw.strip():
+                if not isinstance(_q_raw, str) or not _q_raw.strip() or len(_q_raw.strip()) > 200:
                     return fail(-32602, "query must be a non-empty string")
                 query = _q_raw.strip()
                 if not query:
@@ -228,7 +232,7 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
                 return respond(_tool_result(render_compare_markdown(reports), {"tokens": summaries}))
             if name == "check_swap_price_guard":
                 _q_raw = args.get("query")
-                if not isinstance(_q_raw, str) or not _q_raw.strip():
+                if not isinstance(_q_raw, str) or not _q_raw.strip() or len(_q_raw.strip()) > 200:
                     return fail(-32602, "query must be a non-empty string")
                 query = _q_raw.strip()
                 quoted = args.get("quoted_price_usd")

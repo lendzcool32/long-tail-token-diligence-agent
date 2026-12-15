@@ -54,14 +54,25 @@ ACTIONS_HEADERS = {
 }
 
 
+def _http_retry_twice(url):
+    last_exc = None
+    for attempt in range(2):
+        try:
+            return http_json(url, timeout=8, retries=0)
+        except Exception as exc:
+            last_exc = exc
+            if attempt == 0:
+                time.sleep(1)
+    raise last_exc
+
+
 def _trending_chips(cache, ttl=300):
     now = time.time()
     if cache.get("items") and now - cache.get("at", 0) < ttl:
         return cache["items"]
     try:
-        data = http_json(
-            "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1&limit=8",
-            timeout=8, retries=0,
+        data = _http_retry_twice(
+            "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1&limit=8"
         )
         items = []
         for entry in (data.get("data") or [])[:8]:
@@ -87,6 +98,7 @@ def make_handler(cg_client, sol_client, public_base=None):
         # contamination in server mode); disk cache still shared via cache_dir.
         return (
             CoingeckoClient(api_key=cg_client.api_key, tier=getattr(cg_client, "tier", None),
+                            base_url=cg_client.base_url,
                             cache_dir=cg_client.cache_dir, cache_ttl=cg_client.cache_ttl),
             SolanaClient(rpc_url=sol_client.rpc_url),
         )
@@ -204,6 +216,9 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
             if path == "/compare":
                 raw_q = (qs.get("q") or [""])[0]
                 queries = [q.strip() for q in raw_q.split(",") if q.strip()]
+                if len(queries) > 10:
+                    self._error_page("compare", "Compare accepts at most 10 tokens", status=400)
+                    return
                 if len(queries) < 2:
                     self._error_page("compare", "Compare needs ?q=token1,token2 (comma-separated)", status=400)
                     return
@@ -220,15 +235,37 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 except Exception as exc:
                     self._error_page(raw_q, exc, status=502)
                     return
+                _rows = ""
+                for _r in reports:
+                    if _r.get("error"):
+                        _rows += (f"<tr><td>{html_mod.escape(str(_r.get('query')))}</td>"
+                                  f"<td colspan='5'>Error: {html_mod.escape(str(_r.get('error'))[:140])}</td></tr>")
+                        continue
+                    _s = _r.get("snapshot", {}) or {}
+                    _top = next((f.get("title") for f in (_r.get("flags") or [])
+                                 if f.get("level") in ("high", "medium")), "none")
+                    _p_txt = f"${_s['price_usd']:,.6g}" if isinstance(_s.get("price_usd"), (int, float)) else "n/a"
+                    _m_txt = f"${_s['market_cap_usd']:,.0f}" if isinstance(_s.get("market_cap_usd"), (int, float)) else "n/a"
+                    _rows += (
+                        f"<tr><td><a href='/report?q={quote(str(_r.get('query')))}'>"
+                        f"{html_mod.escape(str(_s.get('name') or _r.get('query')))} "
+                        f"({html_mod.escape(str(_s.get('symbol') or ''))})</a></td>"
+                        f"<td>{_p_txt}</td><td>{_m_txt}</td><td>{_r.get('score')}/100 {html_mod.escape(str(_r.get('band')))}</td>"
+                        f"<td>{html_mod.escape(str(_top))}</td></tr>"
+                    )
                 text = render_compare_markdown(reports)
                 self._send(
                     "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
                     "<title>Compare — Token due-diligence</title>"
                     "<style>body{font-family:system-ui;background:#050304;color:#f3ecec;margin:0}"
                     "main{max-width:1000px;margin:0 auto;padding:24px}"
+                    "table{border-collapse:collapse;width:100%}th,td{padding:8px;border-bottom:1px solid rgba(255,255,255,.1);text-align:left}"
                     "pre{white-space:pre-wrap;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);"
                     "border-radius:14px;padding:16px;overflow-x:auto} a{color:#7dd3fc}</style></head><body><main>"
-                    f"<p><a href='/'>← Token check</a></p><pre>{html_mod.escape(text)}</pre></main></body></html>"
+                    f"<p><a href='/'>← Token check</a></p><table><thead><tr><th>Token</th><th>Price</th><th>Market cap</th>"
+                    f"<th>Risk score</th><th>Top flag</th></tr></thead><tbody>{_rows}</tbody></table>"
+                    f"<details><summary>Markdown version</summary><pre>{html_mod.escape(text)}</pre></details>"
+                    "</main></body></html>"
                 )
                 return
             if path == "/api/report":

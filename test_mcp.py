@@ -100,5 +100,24 @@ class TestMcpDispatcher(unittest.TestCase):
         self.assertEqual(resp["error"]["code"], -32600)
 
 
+    def test_days_fractional_and_nan_rejected(self):
+        for bad in (7.9, float("nan")):
+            resp = handle_message(
+                {"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                 "params": {"name": "analyze_token", "arguments": {"query": "x", "days": bad}}},
+                build_fn=_fake_report,
+            )
+            self.assertEqual(resp["error"]["code"], -32602)
+
+    def test_quoted_nan_rejected(self):
+        resp = handle_message(
+            {"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+             "params": {"name": "check_swap_price_guard",
+                        "arguments": {"query": "x", "quoted_price_usd": float("nan")}}},
+            build_fn=_fake_report,
+        )
+        self.assertEqual(resp["error"]["code"], -32602)
+
+
 if __name__ == "__main__":
     unittest.main()

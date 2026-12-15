@@ -778,6 +778,103 @@ class TestWalletRankingAndErrors(unittest.TestCase):
         self.assertEqual(diligence._fmt_usd(0.202), "$0.202000")
 
 
+class TestAwaitAndIntegration(unittest.TestCase):
+    def test_await_future_timeout_fallback_shape(self):
+        import time as _time
+        from concurrent.futures import ThreadPoolExecutor
+
+        from diligence import _await_future
+
+        def boom():
+            raise ValueError("kaboom")
+
+        with ThreadPoolExecutor(max_workers=1) as ex:
+            fut = ex.submit(boom)
+            result = _await_future(fut, lambda: ([], None, [], False, []), "pools",
+                                   _time.time() - 1, note_index=2)
+        self.assertEqual(result[0], [])  # pools slot NOT polluted with the note
+        self.assertEqual(result[3], False)
+        self.assertTrue(any("failed/timed out" in n for n in result[2]))
+
+    def test_build_report_end_to_end_with_fakes(self):
+        class FakeCG:
+            api_key = None
+            provenance = []
+
+            def coin(self, cid):
+                return {
+                    "id": "test-coin", "name": "Test Coin", "symbol": "test",
+                    "platforms": {"solana": "Mint11111111111111111111111111111111111111111"},
+                    "categories": [], "genesis_date": None, "image": {},
+                    "links": {}, "developer_data": {},
+                    "market_data": {
+                        "current_price": {"usd": 1.0}, "market_cap": {"usd": 100000},
+                        "market_cap_rank": 42, "ath": {"usd": 2.0},
+                        "ath_date": {"usd": "2024-01-01T00:00:00.000Z"},
+                        "price_change_percentage_24h": 1.5,
+                        "price_change_percentage_7d_in_currency": {"usd": 2.5},
+                        "total_volume": {"usd": 5000},
+                        "fully_diluted_valuation": {"usd": 200000},
+                        "circulating_supply": 100000, "total_supply": 100000, "max_supply": None,
+                    },
+                }
+
+            def market_chart(self, cid, days=7):
+                return {"prices": [[1700000000000, 1.0], [1700086400000, 1.1]]}
+
+            def category_map(self):
+                return {}
+
+            def category_markets(self, *a, **k):
+                return []
+
+            def _get(self, *a, **k):
+                raise ApiError("HTTP 404 simple price")
+
+        class FakeSol(SolanaClient):
+            def mint_info(self, addr):
+                return {"exists": True, "ui_supply": 100000.0, "decimals": 6,
+                        "supply_raw": "100000000000", "mint_authority": None,
+                        "freeze_authority": None, "extensions": [],
+                        "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                        "owner_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"}
+
+            def largest_accounts(self, mint):
+                return []
+
+            def classify_largest(self, accounts, supply_ui=None):
+                return accounts, None
+
+            def deployer_info(self, mint):
+                return {"known": False, "note": "fake"}
+
+            def metadata_info(self, mint):
+                return {"exists": False, "pda": "PDA111"}
+
+            def authority_detail(self, addr):
+                return None
+
+        class FakeGT:
+            provenance = []
+
+            def top_pools(self, mint, limit=10):
+                return []
+
+        class FakeJup:
+            provenance = []
+
+            def quote(self, i, o, amt):
+                return {"out_amount": "100", "price_impact_pct": 0.5, "route_steps": 1}
+
+        with mock.patch.object(diligence, "GeckoTerminalClient", FakeGT), \
+                mock.patch.object(diligence, "JupiterClient", FakeJup):
+            rep = diligence.build_report("test-coin", FakeCG(), FakeSol(), days=7)
+        self.assertIsInstance(rep["score"], int)
+        self.assertEqual(rep["authority_details"], {})
+        self.assertTrue(rep["pools_checked"])  # GT responded (empty) -> checked, no crash
+        self.assertGreaterEqual(rep["data_completeness"]["sections_present"], 3)
+
+
 class TestWalletHoldings(unittest.TestCase):
     def test_sums_duplicate_mint_accounts(self):
         class FakeWalletSolana(SolanaClient):

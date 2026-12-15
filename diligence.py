@@ -115,7 +115,7 @@ def http_json(url, *, method="GET", body=None, headers=None, timeout=20, retries
 
 class CoingeckoClient:
     def __init__(self, api_key=None, base_url=COINGECKO_BASE, cache_dir=None, cache_ttl=60, tier=None):
-        self.tier = (tier or os.environ.get("COINGECKO_TIER") or "public").lower()
+        self.tier = (tier or os.environ.get("COINGECKO_TIER") or "public").strip().lower()
         if self.tier == "pro" and base_url == COINGECKO_BASE:
             base_url = "https://pro-api.coingecko.com/api/v3"
         self.base_url = base_url.rstrip("/")
@@ -451,8 +451,13 @@ class SolanaClient:
             bal = self.rpc("getBalance", [wallet_address, {"commitment": "finalized"}])
             lamports = ((bal.get("result") or {}).get("value")) or 0
             if lamports:
-                holdings.append({"mint": SOL_MINT, "ui_amount": lamports / 1e9,
-                                 "decimals": 9, "token_program": "native"})
+                if SOL_MINT in by_mint:  # wSOL token account already counted: merge
+                    by_mint[SOL_MINT]["ui_amount"] = (by_mint[SOL_MINT]["ui_amount"] or 0) + lamports / 1e9
+                else:
+                    entry = {"mint": SOL_MINT, "ui_amount": lamports / 1e9,
+                             "decimals": 9, "token_program": "native"}
+                    by_mint[SOL_MINT] = entry
+                    holdings.append(entry)
         except (ApiError, AttributeError, TypeError):
             pass
         holdings.sort(key=lambda h: h["ui_amount"] or 0, reverse=True)
@@ -1013,7 +1018,7 @@ def resolve_coin(client, query):
     if len(matches) > 1:
         # Ambiguous symbol (e.g. PEPE on ETH vs SOL): prefer the deployment
         # with a Solana platform instead of silently taking search order.
-        for cand in matches[:3]:
+        for cand in matches[:4]:
             try:
                 cand_detail = client.coin(cand["id"])
             except ApiError:
@@ -1573,6 +1578,22 @@ def evaluate_price_guard(report, quoted_price_usd, trade_size_usd,
     }
 
 
+_TOKEN_LIST_CACHE = {"at": 0.0, "by_mint": {}}
+
+
+def _solana_token_list():
+    """CoinGecko Solana token list (mint -> {name, symbol}), TTL-cached 1h."""
+    if _TOKEN_LIST_CACHE["by_mint"] and time.time() - _TOKEN_LIST_CACHE["at"] < 3600:
+        return _TOKEN_LIST_CACHE["by_mint"]
+    data = http_json("https://tokens.coingecko.com/solana/all.json", timeout=15, retries=1)
+    by_mint = {
+        t.get("address"): t for t in (data.get("tokens") or [])
+        if isinstance(t, dict) and t.get("address")
+    }
+    _TOKEN_LIST_CACHE.update({"at": time.time(), "by_mint": by_mint})
+    return by_mint
+
+
 def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=7):
     """Wallet-aware check: holdings list + full diligence on the largest few.
 
@@ -1586,7 +1607,7 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
     # Rank by estimated USD value (batched CG simple prices): ranking by raw
     # uiAmount across tokens is meaningless (dust tokens dwarf SOL value).
     prices = {}
-    _mints = [h["mint"] for h in holdings if h.get("mint")][:500]
+    _mints = [h["mint"] for h in holdings if h.get("mint")][:150]
     for _i in range(0, len(_mints), 50):
         try:
             resp = cg_client._get(
@@ -1631,8 +1652,7 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
     # Resolve display names for unevaluated rows via CoinGecko's Solana
     # token list (best-effort; never invent a name).
     try:
-        _tl = http_json("https://tokens.coingecko.com/solana/all.json", timeout=10, retries=0)
-        _by_mint = {t.get("address"): t for t in (_tl.get("tokens") or []) if isinstance(t, dict)}
+        _by_mint = _solana_token_list()
         for h in holdings:
             entry = _by_mint.get(h.get("mint")) or {}
             if not h.get("symbol"):
@@ -1644,6 +1664,26 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
     return {"address": wallet_address, "holdings": holdings,
             "evaluated_count": len(targets), "ranking": ranking,
             "errors": list(getattr(sol_client, "_wallet_errors", []) or [])}
+
+
+def _await_future(fut, fallback, label, deadline, note_index=None):
+    """Bounded gather for one concurrent task.
+
+    On timeout/exception returns fallback() with the failure note inserted
+    at the task's notes slot (note_index) — never into data slots.
+    """
+    try:
+        return fut.result(timeout=max(1.0, deadline - time.time()))
+    except Exception as exc:
+        fb = fallback()
+        if isinstance(fb, dict):
+            return fb
+        items = list(fb)
+        note = f"background check failed/timed out ({label}, {type(exc).__name__})"
+        if note_index is not None and 0 <= note_index < len(items) \
+                and isinstance(items[note_index], list):
+            items[note_index] = [*items[note_index], note]
+        return tuple(items)
 
 
 def build_report(query, cg_client, sol_client, days=7):
@@ -1840,10 +1880,13 @@ def build_report(query, cg_client, sol_client, days=7):
             details = {}
             for label, addr in (("mint", mint_block.get("mint_authority")),
                                 ("freeze", mint_block.get("freeze_authority"))):
-                detail = sol_client.authority_detail(addr) if addr else None
+                try:
+                    detail = sol_client.authority_detail(addr) if addr else None
+                except Exception:
+                    detail = None  # one bad address must never kill the report
                 if detail:
                     details[label] = detail
-            return details
+            return (details,)
 
         def _task_pools():
             notes = []
@@ -1913,19 +1956,8 @@ def build_report(query, cg_client, sol_client, days=7):
 
         _deadline = time.time() + 25
 
-        def _await(fut, fallback, label):
-            """Bounded gather: one bad/slow task degrades, never kills the report."""
-            try:
-                return fut.result(timeout=max(1.0, _deadline - time.time()))
-            except Exception as exc:
-                fb = fallback()
-                note = f"background check failed/timed out ({label}, {type(exc).__name__})"
-                items = list(fb)
-                for i, v in enumerate(items):
-                    if isinstance(v, list):
-                        items[i] = [*v, note]
-                        break
-                return tuple(items)
+        def _await(fut, fallback, label, note_index=None):
+            return _await_future(fut, fallback, label, _deadline, note_index)
 
         executor = ThreadPoolExecutor(max_workers=7)
         try:
@@ -1937,7 +1969,7 @@ def build_report(query, cg_client, sol_client, days=7):
             fut_gt = executor.submit(_task_gt_info)
             fut_exit = executor.submit(_task_exit_slippage)
             largest_accounts, concentration, conc_source, conc_notes = _await(
-                fut_conc, lambda: ([], None, None, []), "concentration")
+                fut_conc, lambda: ([], None, None, []), "concentration", note_index=3)
             report["largest_accounts"] = largest_accounts
             report["concentration"] = concentration
             report["concentration_source"] = conc_source
@@ -1950,7 +1982,7 @@ def build_report(query, cg_client, sol_client, days=7):
             report["notes"].extend(metadata_notes)
             report["authority_details"] = _await(fut_auth, lambda: ({},), "authority")[0]
             pools, pools_source, pools_notes, pools_checked, gt_prov = _await(
-                fut_pools, lambda: ([], None, [], False, []), "pools")
+                fut_pools, lambda: ([], None, [], False, []), "pools", note_index=2)
             report["notes"].extend(pools_notes)
             report["pools_checked"] = pools_checked
             if pools:
@@ -1962,7 +1994,7 @@ def build_report(query, cg_client, sol_client, days=7):
             report["gt_info"] = gt_info
             report["notes"].extend(gt_notes)
             exit_slippage, exit_notes, jup_prov = _await(
-                fut_exit, lambda: (None, [], []), "exit_slippage")
+                fut_exit, lambda: (None, [], []), "exit_slippage", note_index=1)
             report["exit_slippage"] = exit_slippage
             report["notes"].extend(exit_notes)
         finally:
@@ -2115,6 +2147,7 @@ def build_narrative(report):
 
 def build_compare(queries, cg_client, sol_client, days=7):
     """Build one report per query (compare mode, parallel). Failures = error rows."""
+    queries = list(queries)[:10]  # hard cap: never storm upstreams from one call
     from concurrent.futures import ThreadPoolExecutor
 
     def _one(q):

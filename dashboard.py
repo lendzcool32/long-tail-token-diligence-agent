@@ -224,7 +224,7 @@ button:hover{transform:translateY(-1px)} button:disabled{opacity:.65;transform:n
 .more-tools{color:#a8a0a0;font-size:13px}.more-tools summary{cursor:pointer;padding:6px 0}
 .sample-banner{margin:0 0 14px;padding:12px 16px;border-radius:14px;border:1px solid rgba(225,29,72,.55);
 background:linear-gradient(145deg,rgba(225,29,72,.22),rgba(225,29,72,.06));font-weight:700;font-size:14px}
-.hero>*{min-width:0}.kpi .v{overflow-wrap:anywhere}
+.hero>*{min-width:0}.kpi .v{overflow-wrap:anywhere}.sample-banner,.flag>div,.hero-head{min-width:0;overflow-wrap:anywhere}
 @media (max-width:560px){.kpi .v{font-size:17px}.hero-head .muted{overflow-wrap:anywhere}}
 .checking-card{text-align:center;padding:28px 34px;border-radius:20px;border:1px solid rgba(255,255,255,.12);
 background:linear-gradient(145deg,rgba(255,255,255,.09),rgba(255,255,255,.02));box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 24px 60px rgba(0,0,0,.6);
@@ -271,10 +271,11 @@ def sample_report():
             "homepage": "https://jup.ag", "twitter": "JupiterExchange", "github": None,
             "dev_commits_last_4_weeks": 57, "genesis_date": "2024-01-31", "image_url": None,
         },
-        "chart": {"points": 8, "first_usd": 0.213, "last_usd": 0.202, "change_pct": -5.2,
+        "chart": {"points": 48, "first_usd": 0.213, "last_usd": 0.202, "change_pct": -5.2,
                   "high_usd": 0.214, "low_usd": 0.187, "range_pct": 12.9, "daily_return_stdev_pct": 0.88,
-                  "series": [[1734000000000 + i * 86400000, v] for i, v in enumerate(
-                      [0.213, 0.205, 0.19, 0.198, 0.207, 0.201, 0.195, 0.202])]},
+                  "series": [[1734000000000 + i * 12868085,
+                              round(0.213 + 0.012 * math.sin(i / 3.1) - 0.011 * i / 47, 6)]
+                             for i in range(48)]},
         "mint": {"exists": True, "owner_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
                  "token_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "extensions": [],
                  "supply_raw": "6861485325994757", "decimals": 6, "ui_supply": 6861485325.99,
@@ -614,6 +615,7 @@ def render_dashboard(report):
 <form class="search-form" method="GET" action="/report">
 <input type="hidden" name="q" value="{esc(report.get('query'))}">
 <input type="hidden" name="days" value="{esc(days)}">
+{('<input type="hidden" name="demo" value="1">') if _is_sample else ''}
 <label>Quoted price $ <input name="quoted_price" type="number" step="any" min="0" value="{esc(guard.get('quoted_usd') or '')}" required></label>
 <label>Trade size $ <input name="trade_usd" type="number" step="any" min="0" value="{esc(guard.get('trade_size_usd') or 1000)}" required></label>
 <label>Side <select name="side" aria-label="Trade side"><option value="buy"{' selected' if guard.get('side', 'buy') == 'buy' else ''}>Buy</option><option value="sell"{' selected' if guard.get('side') == 'sell' else ''}>Sell</option></select></label>
@@ -662,7 +664,7 @@ def render_dashboard(report):
 <div>
 <div class="hero-head">{avatar_html}<div>
 <h1>{esc(title)}</h1>
-<div class="muted">Solana token due-diligence · <a href="/report?q=jupiter-exchange-solana&amp;days=7">JUP</a> · <a href="/report?q=solana&amp;days=7">SOL</a> · <a href="/report?q=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN&amp;days=7">JUP by mint</a> · <a href="/report?q=jupiter-exchange-solana&amp;quoted_price=0.24&amp;trade_usd=1000">Price-guard demo</a> · <a href="/report?demo=1">Offline demo</a></div>
+<div class="muted">Solana token due-diligence · <a href="/report?q=jupiter-exchange-solana&amp;days=7">JUP</a> · <a href="/report?q=solana&amp;days=7">SOL</a> · <a href="/report?q=JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN&amp;days=7">JUP by mint</a> · <a href="{'/report?demo=1&amp;q=jupiter-exchange-solana&amp;quoted_price=0.24&amp;trade_usd=1000' if _is_sample else '/report?q=jupiter-exchange-solana&amp;quoted_price=0.24&amp;trade_usd=1000'}">Price-guard demo</a> · <a href="/report?demo=1">Offline demo</a></div>
 </div></div>
 <div class="price-big">{_fmt_usd(snap.get('price_usd'))} <span class="pill {move_class}">{move_text} 24h</span></div>
 {links_html}{trending_html}
