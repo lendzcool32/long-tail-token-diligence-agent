@@ -18,5 +18,6 @@
     "wallet_check",
     "analyze_transaction",
     "ask_investigator"
-  ]
+  ],
+  "_comment": "No published registry package yet (no OCI/PyPI artifact): run from a git clone via stdio, or POST JSON-RPC to the dashboard server's /mcp endpoint when hosted."
 }

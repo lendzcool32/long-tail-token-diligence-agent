@@ -928,7 +928,7 @@ class TestWalletTruncation(unittest.TestCase):
         with mock.patch.object(diligence, "build_report", return_value=fake_report), \
                 mock.patch.object(diligence, "http_json", return_value={"tokens": []}):
             rep = diligence.build_wallet_report("Wallet111", FakeCG(), FakeSol(), max_full=2)
-        self.assertEqual(len(rep["holdings"]), 200)
+        self.assertEqual(len(rep["holdings"]), 100)
         self.assertEqual(rep["holdings_total"], 250)
         self.assertTrue(rep["truncated"])
 
@@ -1012,7 +1012,8 @@ class TestAdvancedEngines(unittest.TestCase):
         }
         stress = diligence.liquidity_stress(report)
         self.assertEqual(stress["depth_token_side_usd"], 100000.0)
-        scen5 = [s for s in stress["scenarios"] if s["sellers"] == "top5 wallets"][0]
+        scen5 = stress["scenarios"][0]
+        self.assertEqual(scen5["sellers"], "top2 wallets")
         # sell 15000 ui * $2 = $30k into $100k token-side depth -> 23.08%
         self.assertAlmostEqual(scen5["est_impact_pct"], 23.08, places=2)
         pats = diligence.scam_patterns(report)
@@ -1092,6 +1093,45 @@ class TestSellSimulationHolder(unittest.TestCase):
         self.assertEqual(result["holder"], "Wallet111")
         self.assertTrue(result["ok"])
         self.assertEqual(result["amount_usd_target"], 1000.0)
+
+
+class TestDeveloperHistoryVerified(unittest.TestCase):
+    def test_only_verified_launches_count(self):
+        class FakeSol(SolanaClient):
+            def wallet_holdings(self, addr):
+                self._wallet_errors = []
+                return [
+                    {"mint": "PrevLaunch1111111111111111111111111111111", "ui_amount": 10.0,
+                     "decimals": 6, "token_program": "t"},
+                    {"mint": "DustAirdrop111111111111111111111111111111", "ui_amount": 9999.0,
+                     "decimals": 6, "token_program": "t"},
+                ]
+
+            def signatures_paged(self, address, max_pages=1, limit=100):
+                return [{"signature": f"sig-for-{address}", "blockTime": 1700000000}], True
+
+            def rpc(self, method, params):
+                payer = "Deployer111" if "PrevLaunch" in str(params[0]) else "SomeoneElse"
+                return {"result": {"meta": {"feePayer": payer},
+                                   "transaction": {"message": {"accountKeys": [payer]}}}}
+
+        class FakeCG:
+            def coin_by_contract(self, network, addr):
+                raise ApiError("HTTP 404")
+
+        class FakeGT:
+            provenance = []
+
+            def top_pools(self, mint, limit=10):
+                return [{"reserve_usd": 5.0}]
+
+        report = {"creator": {"known": True, "deployer": "Deployer111"},
+                  "snapshot": {"solana_mint": "CurrentMint111"}, "query": "current"}
+        with mock.patch.object(diligence, "GeckoTerminalClient", FakeGT):
+            hist = diligence._developer_history(report, FakeCG(), FakeSol())
+        self.assertEqual(hist["verified_count"], 1)
+        self.assertEqual(hist["abandoned_count"], 1)  # verified launch has $5 pool
+        self.assertEqual(hist["held_unverified_count"], 1)
 
 
 class TestWalletHoldings(unittest.TestCase):

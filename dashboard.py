@@ -343,6 +343,23 @@ def sample_report():
         "notes": ["SAMPLE fixture report — deterministic offline demo data. No live APIs were called."],
         "sources": ["SAMPLE fixture (offline demo mode)"],
         "data_completeness": {"sections_present": 6, "sections_total": 6, "missing": []},
+        "score_confidence": "High",
+        "wallet_clusters": {"clusters": [{"funder": "FunderSample111", "wallets": ["W1", "W2"], "share_pct": 12.5}],
+                            "infra_clusters": [], "insider_share_pct": 12.5, "linked_to_deployer": []},
+        "developer_history": {"deployer": "DeployerSample111", "previous_tokens": [],
+                              "evaluated_count": 2, "verified_count": 2, "held_unverified_count": 0,
+                              "abandoned_count": 1, "behavior_score": 61},
+        "liquidity_stress": {"depth_token_side_usd": 1432846.0, "absorb_10pct_usd": 159205.1,
+                             "scenarios": [{"sellers": "top2 wallets", "sell_usd": 420000.0, "est_impact_pct": 22.7}]},
+        "scam_patterns": {"matched_count": 2, "total": 6, "patterns": [
+            {"name": "Mutable metadata", "matched": True, "evidence": "update authority sample"},
+            {"name": "Dilution overhang", "matched": True, "evidence": "FDV/mcap=2.1x (sample)"},
+            {"name": "Authority-retained launch", "matched": False, "evidence": "authorities revoked (sample)"}]},
+        "token_timeline": [
+            {"when": "2024-01-31 16:00 UTC", "label": "Token created", "detail": "by DeployerSample111"},
+            {"when": "2024-03-19 03:11 UTC", "label": "First tracked pool", "detail": "JUP / SOL"}],
+        "sell_simulation": {"status": "ok", "ok": True, "err": None, "amount_usd_target": 1000.0,
+                            "holder": "WalletSample111", "units_consumed": 42123, "price_impact_pct": 0.42},
         "provenance": [{"source": "sample", "endpoint": "fixture", "cached": True, "at": "2026-12-14T00:00:00+00:00"}],
     }
 
@@ -648,6 +665,21 @@ def render_dashboard(report):
             f"<details><summary><b>Sell simulation — unavailable</b></summary>"
             f"<p class='muted'>{esc(sell_info.get('note'))} (Jupiter route simulation needs a wallet-classified large holder; quote-only slippage is in the exit check above).</p></details>"
         )
+    _pats_d = report.get("scam_patterns") or {}
+    if _pats_d:
+        _mn = [p["name"] for p in (_pats_d.get("patterns") or []) if p.get("matched")]
+        deep_parts.append(f"<h3>Scam-pattern matches</h3><p>{esc(_pats_d.get('matched_count'))}/{esc(_pats_d.get('total'))} patterns: {esc('; '.join(_mn) or 'none')}</p>")
+    _stress_d = report.get("liquidity_stress") or {}
+    if _stress_d.get("scenarios"):
+        _scen = "; ".join(f"{s['sellers']} sell ${s['sell_usd']:,.0f} ≈ {s['est_impact_pct']}% impact" for s in _stress_d["scenarios"])
+        deep_parts.append(f"<h3>Liquidity stress</h3><p>{esc(_scen)} (absorbs ~${esc(_stress_d.get('absorb_10pct_usd'))} before ~10% impact — estimate)</p>")
+    _devhist_d = report.get("developer_history") or {}
+    if _devhist_d:
+        deep_parts.append(f"<h3>Developer history</h3><p>{esc(_devhist_d.get('verified_count'))} verified prior launch(es), {esc(_devhist_d.get('abandoned_count'))} abandoned, behavior score {esc(_devhist_d.get('behavior_score'))}/100</p>")
+    _timeline_d = report.get("token_timeline") or []
+    if _timeline_d:
+        _tl_items = "".join(f"<li><b>{esc(ev.get('when'))}</b> — {esc(ev.get('label'))}: {esc(ev.get('detail'))}</li>" for ev in _timeline_d)
+        deep_parts.append(f"<h3>Timeline</h3><ul class='narrative'>{_tl_items}</ul>")
     for label, detail in (report.get("authority_details") or {}).items():
         deep_parts.append(f"<p><b>{esc(label)} authority</b> is an SPL multisig: {esc(detail.get('m'))}-of-{esc(detail.get('n'))} signers</p>")
     deep_html = (

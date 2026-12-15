@@ -1491,7 +1491,7 @@ def risk_flags(snapshot, mint_info, stats, pools=None, total_pool_reserve_usd=No
         _bundled = wallet_clusters.get("bundled") or {}
         if (_bundled.get("share_pct") or 0) >= 25:
             add("medium", f"Bundler-like launch: wallets holding {_bundled['share_pct']:.1f}% acquired within {_bundled.get('window_seconds', 120)}s",
-                "Coordinated launch-window accumulation pattern among large holders.")
+                "Coordinated launch-window accumulation pattern among large holders. Token-account creation time is used as an acquisition-time proxy.")
     if developer_history and (developer_history.get("abandoned_count") or 0) >= 2:
         add("medium", f"Developer has {developer_history.get('abandoned_count')} apparently abandoned prior token(s)",
             f"Of {developer_history.get('evaluated_count')} prior tokens checked, {developer_history.get('abandoned_count')} have <$10k tracked pool liquidity (behavior score {developer_history.get('behavior_score')}/100).")
@@ -1681,7 +1681,7 @@ def _parse_funding_source(tx, payer):
     return found or {}
 
 
-def _sell_simulation(report, sol_client):
+def _sell_simulation(report, sol_client, deadline_ts=None):
     """Simulate a $1,000 Jupiter sell from the largest holder (sigVerify off).
 
     Detects sell-side transfer blocks/honeypots that quotes alone miss.
@@ -1705,6 +1705,9 @@ def _sell_simulation(report, sol_client):
                 "note": "needs price, mint decimals and a wallet-classified large holder"}
     jup = JupiterClient()
     try:
+        if deadline_ts is not None and time.time() > deadline_ts:
+            return {"status": "unavailable", "note": "skipped: deadline budget reached",
+                    "_provenance": jup.provenance}
         target_ui = 1000.0 / price
         if holder_ui:
             target_ui = min(target_ui, holder_ui * 0.25)
@@ -1842,7 +1845,7 @@ def evaluate_price_guard(report, quoted_price_usd, trade_size_usd,
     }
 
 
-def cluster_by_funder(accounts_with_funder, supply_ui):
+def cluster_by_funder(accounts_with_funder, supply_ui, token_created_ts=None):
     """Group wallet holders by shared funding source (>=2 wallets = cluster).
 
     Correlation, not proof: shared funders can mean one entity OR a common
@@ -1854,20 +1857,30 @@ def cluster_by_funder(accounts_with_funder, supply_ui):
         if funder:
             groups.setdefault(funder, []).append(acct)
     clusters = []
+    infra_clusters = []
     insider_ui = 0.0
     for funder, members in groups.items():
         if len(members) < 2:
             continue
         ui_sum = sum(a.get("ui_amount") or 0 for a in members)
-        insider_ui += ui_sum
-        clusters.append({
+        entry = {
             "funder": funder,
             "wallets": [m.get("owner") for m in members],
             "share_pct": round(ui_sum / supply_ui * 100, 2) if supply_ui else None,
-        })
+        }
+        # Infra funders (funded wallets long before this token existed) are
+        # likely exchange hot wallets — excluded from insider share.
+        ats = [m.get("funding_at") for m in members if m.get("funding_at")]
+        entry["_earliest_funding_at"] = min(ats) if ats else None
+        if token_created_ts and ats and min(ats) < token_created_ts - 30 * 86400:
+            infra_clusters.append(entry)
+            continue
+        insider_ui += ui_sum
+        clusters.append(entry)
     clusters.sort(key=lambda c: c["share_pct"] or 0, reverse=True)
     return {
         "clusters": clusters,
+        "infra_clusters": infra_clusters,
         "insider_share_pct": round(insider_ui / supply_ui * 100, 2) if supply_ui else None,
         "linked_to_deployer": [],
     }
@@ -1909,7 +1922,12 @@ def liquidity_stress(report):
                 if a.get("classification") == "wallet"]
     accounts.sort(key=lambda a: a.get("ui_amount") or 0, reverse=True)
     scenarios = []
-    for n in (5, 10, 20):
+    _sizes = []
+    for _n in (5, 10, 20):
+        _c = min(_n, len(accounts))
+        if _c and _c not in _sizes:
+            _sizes.append(_c)
+    for n in _sizes:
         members = accounts[:n]
         if not members:
             continue
@@ -1917,7 +1935,7 @@ def liquidity_stress(report):
         sell_usd = sell_ui * price
         impact = sell_usd / (depth_token_side + sell_usd) * 100 if depth_token_side else None
         scenarios.append({
-            "sellers": f"top{n} wallets",
+            "sellers": f"top{len(members)} wallets",
             "sell_usd": round(sell_usd, 2),
             "est_impact_pct": round(impact, 2) if impact is not None else None,
         })
@@ -2013,7 +2031,7 @@ def investigate(report, question):
     def top_flags(n=3):
         return "; ".join(f"{f.get('level')}: {f.get('title')}" for f in (report.get("flags") or [])[:n]) or "none"
 
-    if any(k in q for k in ("created", "deployer", "developer", "who made", "who launched", "funder", "funded")):
+    if re.search(r"\b(deployer|developer|creator|created|funded|funding|launched)\b", q):
         creator = report.get("creator") or {}
         dev = report.get("developer_history") or {}
         if creator.get("known"):
@@ -2027,29 +2045,32 @@ def investigate(report, question):
             return ans + ". " + base
         return ("Creator cannot be traced from public RPC within tracing caps for this token "
                 "(heavily traded mint history). " + base)
-    if any(k in q for k in ("cluster", "insider", "linked", "same person", "group", "bundle", "bundl")):
+    if re.search(r"\b(cluster|clusters|insider|linked|bundle|bundled|bundler|same person|connected)\b", q):
         clusters = report.get("wallet_clusters") or {}
         bundled = clusters.get("bundled") or {}
         return (f"Possibly-linked wallets (shared funding source) hold {clusters.get('insider_share_pct')}% of supply "
                 f"across {len(clusters.get('clusters') or [])} clusters; bundled launch-window share: "
                 f"{bundled.get('share_pct')}%. Shared funding is a correlation (common exchange funders exist), "
                 "not proof of one operator. " + base)
-    if any(k in q for k in ("own", "holder", "concentrat", "supply", "wallets hold")):
+    if re.search(r"\b(who owns|who holds|largest holder|concentration|holders hold|owns most)\b", q):
         conc = report.get("concentration") or {}
         return (f"Raw top-10 token accounts hold {conc.get('top10_pct')}% of supply; "
                 f"wallet-classified top-10 share is {conc.get('wallet_top10_pct')}% "
                 f"(source: {report.get('concentration_source') or 'n/a'}). " + base)
-    if any(k in q for k in ("liquid", "exit", "pool", "sell pressure", "absorb")):
+    if re.search(r"\b(liquid\w*|exit|pool|absorb)\b|sell pressure", q):
         stress = report.get("liquidity_stress") or {}
         scen = "; ".join(f"{s['sellers']} sell ${s['sell_usd']:,.0f} ≈ {s['est_impact_pct']}% impact"
                          for s in (stress.get("scenarios") or []))
         return (f"Tracked pool reserves ${report.get('total_pool_reserve_usd')}. Stress: {scen or 'unavailable'}. "
                 f"Pools can absorb ~${stress.get('absorb_10pct_usd')} before ~10% impact (estimate). " + base)
-    if any(k in q for k in ("pattern", "scam", "similar")):
+    if re.search(r"\b(pattern|patterns|scam|similar)\b", q):
         pats = report.get("scam_patterns") or {}
         matched = [p["name"] for p in (pats.get("patterns") or []) if p.get("matched")]
         return (f"Matches {pats.get('matched_count')}/{pats.get('total')} known scam-pattern characteristics: "
                 f"{'; '.join(matched) or 'none'}. Pattern matching is heuristic correlation, not a verdict. " + base)
+    if not re.search(r"\b(dangerous|danger|red flag|why|safe|risk|concern)\b", q):
+        return ("I can only answer from this report's evidence — try asking about the developer, "
+                "holder clusters, liquidity, scam patterns, or the biggest red flags. " + base)
     # default: biggest red flags / why dangerous / safe?
     return f"Biggest signals: {top_flags()}. {base}"
 
@@ -2126,8 +2147,14 @@ def _solana_token_list():
     return by_mint
 
 
-def _developer_history(report, cg_client, sol_client):
-    """Previous launches by the same deployer wallet (best-effort, capped)."""
+def _developer_history(report, cg_client, sol_client, deadline_ts=None):
+    """Previous launches by the same deployer wallet (best-effort, capped).
+
+    Attribution is VERIFIED per candidate: only holdings whose mint creation
+    transaction fee-payer == deployer count as prior launches. The rest are
+    listed as held-but-unverified and never affect score/flags (airdropped
+    dust must not punish a deployer).
+    """
     creator = report.get("creator") or {}
     deployer = creator.get("deployer")
     if not creator.get("known") or not deployer:
@@ -2136,18 +2163,43 @@ def _developer_history(report, cg_client, sol_client):
         holdings = sol_client.wallet_holdings(deployer)
     except Exception:
         return {"deployer": deployer, "previous_tokens": [], "evaluated_count": 0,
+                "verified_count": 0, "held_unverified_count": 0,
                 "abandoned_count": 0, "behavior_score": None, "note": "holdings lookup failed"}
     current_mint = (report.get("snapshot") or {}).get("solana_mint") or report.get("query")
     previous = []
-    abandoned = 0
+    verified_abandoned = 0
+    verified_count = 0
+    checks = 0
     for holding in holdings:
         if holding.get("mint") == current_mint:
             continue
         if len(previous) >= 5:
             break
+        if deadline_ts is not None and time.time() > deadline_ts:
+            break
         entry = {"mint": holding.get("mint"), "ui_amount": holding.get("ui_amount"),
                  "name": None, "symbol": None, "price_usd": None, "market_cap_usd": None,
-                 "pool_reserve_usd": None, "abandoned": False}
+                 "pool_reserve_usd": None, "abandoned": False, "verified_launch": False}
+        # Creator verification: mint creation tx fee-payer must be the deployer.
+        if checks < 3:
+            checks += 1
+            try:
+                _sigs, _reached = sol_client.signatures_paged(
+                    holding["mint"], max_pages=1, limit=100)
+                if _reached and _sigs:
+                    _tx = sol_client.rpc(
+                        "getTransaction",
+                        [_sigs[-1]["signature"],
+                         {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 1}],
+                    ).get("result") or {}
+                    _meta = _tx.get("meta") or {}
+                    _keys = ((_tx.get("transaction") or {}).get("message") or {}).get("accountKeys") or []
+                    _first = _keys[0] if _keys else None
+                    _fee_payer = _meta.get("feePayer") or (
+                        _first.get("pubkey") if isinstance(_first, dict) else _first)
+                    entry["verified_launch"] = (_fee_payer == deployer)
+            except Exception:
+                entry["verified_launch"] = False
         try:
             snap = extract_snapshot(cg_client.coin_by_contract("solana", holding["mint"]))
             entry.update({"name": snap.get("name"), "symbol": snap.get("symbol"),
@@ -2162,17 +2214,22 @@ def _developer_history(report, cg_client, sol_client):
             entry["pool_reserve_usd"] = None
         if entry["pool_reserve_usd"] is not None and entry["pool_reserve_usd"] < 10000:
             entry["abandoned"] = True
-            abandoned += 1
+        if entry["verified_launch"]:
+            verified_count += 1
+            if entry["abandoned"]:
+                verified_abandoned += 1
         previous.append(entry)
-    evaluated = len(previous)
     behavior_score = None
-    if evaluated:
-        # Deterministic: abandonment dominates; repeat launches add a small
-        # history penalty. Higher = healthier evidenced history.
+    if verified_count:
+        # Deterministic, verified-only: abandonment dominates; repeat
+        # verified launches add a small history penalty. Higher = healthier.
         behavior_score = max(0, min(100, round(
-            100 - (abandoned / evaluated) * 70 - min(evaluated, 5) * 2)))
+            100 - (verified_abandoned / verified_count) * 70 - min(verified_count, 5) * 2)))
     return {"deployer": deployer, "previous_tokens": previous,
-            "evaluated_count": evaluated, "abandoned_count": abandoned,
+            "evaluated_count": verified_count,
+            "verified_count": verified_count,
+            "held_unverified_count": len(previous) - verified_count,
+            "abandoned_count": verified_abandoned,
             "behavior_score": behavior_score}
 
 
@@ -2243,7 +2300,7 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
         with ThreadPoolExecutor(max_workers=min(4, len(targets))) as executor:
             list(executor.map(_evaluate, targets))
     _holdings_total = len(holdings)
-    holdings = holdings[:200]  # cap AFTER USD ranking; majors already evaluated above
+    holdings = holdings[:100]  # single display cap AFTER USD ranking (dashboard slices 100 too)
     # Resolve display names for unevaluated rows via CoinGecko's Solana
     # token list (best-effort; never invent a name).
     try:
@@ -2258,7 +2315,7 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
         pass
     return {"address": wallet_address, "holdings": holdings,
             "evaluated_count": len(targets), "ranking": ranking,
-            "holdings_total": _holdings_total, "truncated": _holdings_total > 200,
+            "holdings_total": _holdings_total, "truncated": _holdings_total > 100,
             "errors": list(getattr(sol_client, "_wallet_errors", []) or [])}
 
 
@@ -2453,16 +2510,18 @@ def build_report(query, cg_client, sol_client, days=7):
                         try:
                             sigs, reached = sol_client.signatures_paged(owner, max_pages=1, limit=100)
                             if not reached or not sigs:
-                                return owner, None
+                                return owner, None, None
                             tx = sol_client.rpc(
                                 "getTransaction",
                                 [sigs[-1]["signature"],
                                  {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 1}],
                             ).get("result") or {}
                             found = _parse_funding_source(tx, owner)
-                            return owner, found.get("funding_source") if found else None
+                            return (owner,
+                                    found.get("funding_source") if found else None,
+                                    found.get("funding_at") if found else None)
                         except Exception:
-                            return owner, None
+                            return owner, None, None
 
                     def _acquired_for(acct):
                         try:
@@ -2476,11 +2535,14 @@ def build_report(query, cg_client, sol_client, days=7):
                         return (acct["owner"], acct.get("ui_amount") or 0, None)
 
                     with _TPE(max_workers=5) as _ex:
-                        funder_map = dict(_ex.map(_funder_for, wallet_accts))
+                        _funder_results = list(_ex.map(_funder_for, wallet_accts))
                         acquired = [r for r in _ex.map(_acquired_for, wallet_accts) if r[2] is not None]
+                    funder_map = {o: s for o, s, _at in _funder_results}
+                    funding_at_map = {o: at for o, _s, at in _funder_results}
                     for a in wallet_accts:
                         a["funding_source"] = funder_map.get(a["owner"])
-                    clusters = cluster_by_funder(wallet_accts, supply_ui)
+                        a["funding_at"] = funding_at_map.get(a["owner"])
+                    clusters = cluster_by_funder(wallet_accts, supply_ui, token_created_ts=None)
                     _bundled = bundled_share(acquired, supply_ui)
                     if _bundled:
                         clusters["bundled"] = _bundled
@@ -2643,6 +2705,20 @@ def build_report(query, cg_client, sol_client, days=7):
                 wallet_clusters["linked_to_deployer"] = sorted(
                     f for f in _funders
                     if f in (creator.get("deployer"), creator.get("funding_source")) and f)
+                _cts = creator.get("creation_block_time")
+                if _cts:
+                    _kept, _infra, _insider = [], [], 0.0
+                    for _cl in wallet_clusters.get("clusters") or []:
+                        if _cl.get("_earliest_funding_at") and _cl["_earliest_funding_at"] < _cts - 30 * 86400:
+                            _infra.append(_cl)
+                        else:
+                            _kept.append(_cl)
+                            _insider += _cl.get("share_pct") or 0
+                    if _infra:
+                        wallet_clusters["clusters"] = _kept
+                        wallet_clusters["infra_clusters"] = (
+                            wallet_clusters.get("infra_clusters") or []) + _infra
+                        wallet_clusters["insider_share_pct"] = round(_insider, 2)
             metadata, metadata_notes = _await(fut_metadata, lambda: (None, []), "metadata")
             report["metadata"] = metadata
             report["notes"].extend(metadata_notes)
@@ -2669,7 +2745,7 @@ def build_report(query, cg_client, sol_client, days=7):
     # Sell-route simulation (post-gather, best-effort, skipped if out of budget).
     if time.time() - _build_start < 20:
         try:
-            _sell = _sell_simulation(report, sol_client)
+            _sell = _sell_simulation(report, sol_client, deadline_ts=_build_start + 40)
         except Exception as exc:
             _sell = {"status": "unavailable", "note": f"{type(exc).__name__}: {exc}"}
     else:
@@ -2682,7 +2758,8 @@ def build_report(query, cg_client, sol_client, days=7):
     report["developer_history"] = None
     if (report.get("creator") or {}).get("known") and time.time() - _build_start < 20:
         try:
-            report["developer_history"] = _developer_history(report, cg_client, sol_client)
+            report["developer_history"] = _developer_history(
+                report, cg_client, sol_client, deadline_ts=_build_start + 40)
         except Exception:
             report["developer_history"] = None
 
