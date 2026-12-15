@@ -1076,7 +1076,7 @@ class TestSellSimulationHolder(unittest.TestCase):
                 return "dGVzdA=="
 
         class FakeSol(SolanaClient):
-            def rpc(self, method, params):
+            def rpc(self, method, params, timeout=10, retries=1):
                 return {"result": {"value": {"err": None, "unitsConsumed": 42123}}}
 
         report = {
