@@ -1179,6 +1179,37 @@ class TestPass9Fixes(unittest.TestCase):
         self.assertEqual([c["funder"] for c in out["infra_clusters"]], ["ExchangeFunder"])
         self.assertEqual(out["insider_share_pct"], 10.0)
 
+    def test_sell_sim_simulate_timeout_clamped_to_deadline(self):
+        import time as _time
+
+        seen = {}
+
+        class FakeJup:
+            provenance = []
+
+            def quote_raw(self, i, o, amt):
+                return {"priceImpactPct": "0.5", "outAmount": "100"}
+
+            def swap_transaction(self, q, user):
+                return "dGVzdA=="
+
+        class FakeSol(SolanaClient):
+            def rpc(self, method, params, timeout=10, retries=1):
+                seen["timeout"] = timeout
+                seen["retries"] = retries
+                return {"result": {"value": {"err": None, "unitsConsumed": 42}}}
+
+        report = {"snapshot": {"price_usd": 2.0, "solana_mint": "Mint111"},
+                  "mint": {"decimals": 6},
+                  "largest_accounts": [{"owner": "Wallet111", "ui_amount": 10000.0,
+                                        "classification": "wallet"}]}
+        with mock.patch.object(diligence, "JupiterClient", FakeJup):
+            result = diligence._sell_simulation(
+                report, FakeSol(), deadline_ts=_time.time() + 3)
+        self.assertEqual(result["status"], "ok")
+        self.assertLessEqual(seen["timeout"], 3)
+        self.assertEqual(seen["retries"], 0)
+
     def test_sell_sim_deadline_skips_before_quote(self):
         import time as _time
 

@@ -299,13 +299,13 @@ class SolanaClient:
         self.rpc_url = rpc_url
         self.provenance = []
 
-    def rpc(self, method, params):
+    def rpc(self, method, params, timeout=10, retries=1):
         try:
             result = http_json(
                 self.rpc_url,
                 method="POST",
                 body={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
-                timeout=10, retries=1,
+                timeout=timeout, retries=retries,
             )
         except ApiError:
             self.provenance.append({
@@ -1730,8 +1730,12 @@ def _sell_simulation(report, sol_client, deadline_ts=None):
         if deadline_ts is not None and time.time() > deadline_ts:
             return {"status": "unavailable", "note": "skipped: deadline budget reached",
                     "_provenance": jup.provenance}
+        _sim_timeout = 10
+        if deadline_ts is not None:
+            _sim_timeout = max(2, min(10, int(deadline_ts - time.time())))
         sim = sol_client.rpc("simulateTransaction",
-                             [tx_b64, {"sigVerify": False, "replaceRecentBlockhash": True}])
+                             [tx_b64, {"sigVerify": False, "replaceRecentBlockhash": True}],
+                             timeout=_sim_timeout, retries=0)
         parsed = parse_simulation_result(sim)
         return {"status": "ok", "amount_usd_target": actual_usd, "holder": owner,
                 "price_impact_pct": _to_float(quote_payload.get("priceImpactPct")),
@@ -2217,6 +2221,9 @@ def _developer_history(report, cg_client, sol_client, deadline_ts=None):
                     entry["verified_launch"] = (_fee_payer == deployer)
             except Exception:
                 entry["verified_launch"] = False
+        if deadline_ts is not None and time.time() > deadline_ts:
+            previous.append(entry)
+            break
         try:
             snap = extract_snapshot(cg_client.coin_by_contract("solana", holding["mint"]))
             entry.update({"name": snap.get("name"), "symbol": snap.get("symbol"),
@@ -2746,6 +2753,26 @@ def build_report(query, cg_client, sol_client, days=7):
                         wallet_clusters["infra_clusters"] = (
                             wallet_clusters.get("infra_clusters") or []) + _infra
                         wallet_clusters["insider_share_pct"] = round(_insider, 2)
+                    # Funder-age rule: funders whose own history predates the
+                    # token by >30d are exchange/infra wallets, not insiders.
+                    _still_kept = []
+                    for _cl in wallet_clusters.get("clusters") or []:
+                        _funder_first = None
+                        try:
+                            _fsigs, _freached = sol_client.signatures_paged(
+                                _cl.get("funder"), max_pages=1, limit=100)
+                            if _freached and _fsigs:
+                                _funder_first = _fsigs[-1].get("blockTime")
+                        except Exception:
+                            _funder_first = None
+                        if _funder_first and _funder_first < _cts - 30 * 86400:
+                            wallet_clusters.setdefault("infra_clusters", []).append(_cl)
+                        else:
+                            _still_kept.append(_cl)
+                    if len(_still_kept) != len(wallet_clusters.get("clusters") or []):
+                        wallet_clusters["clusters"] = _still_kept
+                        wallet_clusters["insider_share_pct"] = round(
+                            sum(c.get("share_pct") or 0 for c in _still_kept), 2)
             if wallet_clusters:
                 for _cl in (wallet_clusters.get("clusters") or []) + (wallet_clusters.get("infra_clusters") or []):
                     _cl.pop("_earliest_funding_at", None)

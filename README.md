@@ -87,7 +87,9 @@ MCP client config (Claude Desktop / Cursor):
     "args": ["C:/path/to/long-tail-token-diligence-agent/mcp_server.py"]}}}
 ```
 
-(Use your real cloned path in `args`.) Blink endpoints live at
+(Use your real cloned path in `args`.) When hosting `POST /mcp` publicly,
+set `MCP_AUTH_TOKEN` (Bearer) — otherwise anyone can spend your CoinGecko
+quota via `analyze_token`; session ids are echoed/stateless by design. Blink endpoints live at
 `/api/actions/price-check` and `/api/actions/attest` (unsigned Memo
 attestation transactions — the wallet signs). Wallet checks:
 `/wallet?address=<pubkey>` in the dashboard or `--wallet` on the CLI.
