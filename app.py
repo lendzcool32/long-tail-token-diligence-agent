@@ -22,6 +22,7 @@ import json
 import os
 import time
 import uuid
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
@@ -72,7 +73,7 @@ def _http_retry_twice(url):
     raise last_exc
 
 
-def _trending_chips(cache, ttl=300):
+def _trending_chips(cache, ttl=300, prov_sink=None):
     now = time.time()
     if cache.get("items") and now - cache.get("at", 0) < ttl:
         return cache["items"]
@@ -88,6 +89,9 @@ def _trending_chips(cache, ttl=300):
             name = raw_name.split(" / ")[0].strip()[:20] or raw_name
             if mint:
                 items.append({"mint": mint, "name": name})
+        if prov_sink is not None:
+            prov_sink.append({"source": "geckoterminal", "endpoint": "/trending_pools",
+                              "cached": False, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
         if items:
             cache.update({"at": now, "items": items})
             return items
@@ -240,13 +244,16 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
             report["public_base"] = base
             quoted = (qs.get("quoted_price") or [None])[0]
             trade = (qs.get("trade_usd") or [None])[0]
-            if quoted is not None and trade is not None:
+            if quoted is not None or trade is not None:
                 try:
+                    _spot_now = float((report.get("snapshot") or {}).get("price_usd"))
+                    _q_val = float(quoted) if quoted is not None else _spot_now
+                    _t_val = float(trade) if trade is not None else 2500.0
                     _side_q = (qs.get("side") or ["buy"])[0]
                     report["price_guard"] = evaluate_price_guard(
-                        report, float(quoted), float(trade),
+                        report, _q_val, _t_val,
                         side=_side_q if _side_q in ("buy", "sell") else "buy",
-                        jupiter_quote=jupiter_quote_for_trade(report, float(trade)))
+                        jupiter_quote=jupiter_quote_for_trade(report, _t_val))
                 except (TypeError, ValueError):
                     pass
             _ask = (qs.get("ask") or [""])[0].strip()
@@ -400,8 +407,8 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 return
             if path == "/scan":
                 _cg2, _sol2 = _fresh_clients()
-                if _SCAN_CACHE["rows"] and time.time() - _SCAN_CACHE["at"] < 60:
-                    _rows = _SCAN_CACHE["rows"]
+                if _SCAN_CACHE["at"] and time.time() - _SCAN_CACHE["at"] < 60:
+                    _rows = _SCAN_CACHE["rows"]  # includes negative (empty) results: no refetch storm
                 else:
                     _rows = _scan_rows(_sol2)
                     _SCAN_CACHE.update({"at": time.time(), "rows": _rows})
@@ -440,7 +447,10 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                     self._error_page((qs.get("q") or [""])[0], exc)
                     return
                 if not (qs.get("demo") or [""])[0]:
-                    report["trending"] = _trending_chips(trending_cache)
+                    _trend_prov = []
+                    report["trending"] = _trending_chips(trending_cache, prov_sink=_trend_prov)
+                    if _trend_prov:
+                        report["provenance"] = (report.get("provenance") or []) + _trend_prov
                 self._send(render_dashboard(report))
                 return
             self._error_page("", "Not found — this path does not exist.", status=404)

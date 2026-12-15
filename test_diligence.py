@@ -1166,6 +1166,31 @@ class TestPass8Fixes(unittest.TestCase):
         self.assertEqual(diligence.SYSTEM_PROGRAM_ID, "1" * 32)
 
 
+class TestPass9Fixes(unittest.TestCase):
+    def test_cluster_infra_spread_excluded(self):
+        accounts = [
+            {"owner": "W1", "ui_amount": 100.0, "funding_source": "ExchangeFunder", "funding_at": 1000000},
+            {"owner": "W2", "ui_amount": 100.0, "funding_source": "ExchangeFunder", "funding_at": 1000000 + 90 * 86400},
+            {"owner": "W3", "ui_amount": 50.0, "funding_source": "BurstFunder", "funding_at": 2000000},
+            {"owner": "W4", "ui_amount": 50.0, "funding_source": "BurstFunder", "funding_at": 2000100},
+        ]
+        out = diligence.cluster_by_funder(accounts, 1000.0)
+        self.assertEqual([c["funder"] for c in out["clusters"]], ["BurstFunder"])
+        self.assertEqual([c["funder"] for c in out["infra_clusters"]], ["ExchangeFunder"])
+        self.assertEqual(out["insider_share_pct"], 10.0)
+
+    def test_sell_sim_deadline_skips_before_quote(self):
+        import time as _time
+
+        report = {"snapshot": {"price_usd": 2.0, "solana_mint": "Mint111"},
+                  "mint": {"decimals": 6},
+                  "largest_accounts": [{"owner": "Wallet111", "ui_amount": 10000.0,
+                                        "classification": "wallet"}]}
+        result = diligence._sell_simulation(report, SolanaClient(), deadline_ts=_time.time() - 1)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("deadline", result["note"])
+
+
 class TestWalletHoldings(unittest.TestCase):
     def test_sums_duplicate_mint_accounts(self):
         class FakeWalletSolana(SolanaClient):

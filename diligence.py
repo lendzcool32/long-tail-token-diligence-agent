@@ -1727,6 +1727,9 @@ def _sell_simulation(report, sol_client, deadline_ts=None):
         if not tx_b64:
             return {"status": "unavailable", "note": "Jupiter returned no swap transaction",
                     "_provenance": jup.provenance}
+        if deadline_ts is not None and time.time() > deadline_ts:
+            return {"status": "unavailable", "note": "skipped: deadline budget reached",
+                    "_provenance": jup.provenance}
         sim = sol_client.rpc("simulateTransaction",
                              [tx_b64, {"sigVerify": False, "replaceRecentBlockhash": True}])
         parsed = parse_simulation_result(sim)
@@ -2189,6 +2192,8 @@ def _developer_history(report, cg_client, sol_client, deadline_ts=None):
             break
         if deadline_ts is not None and time.time() > deadline_ts:
             break
+        if deadline_ts is not None and time.time() > deadline_ts:
+            break
         entry = {"mint": holding.get("mint"), "ui_amount": holding.get("ui_amount"),
                  "name": None, "symbol": None, "price_usd": None, "market_cap_usd": None,
                  "pool_reserve_usd": None, "abandoned": False, "verified_launch": False}
@@ -2301,6 +2306,8 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
     _majors.sort(key=lambda h: (SOL_MINT, USDC_MINT).index(h["mint"]))
     _rest = [h for h in _ranked if h.get("mint") not in (SOL_MINT, USDC_MINT)]
     targets = (_majors + _rest)[:max(0, min(max_full, 10))]
+    if not prices:
+        targets = targets[:2]  # CG down: evaluate majors only, don't burn minutes on quota retries
     if targets:
         from concurrent.futures import ThreadPoolExecutor
 
@@ -2739,6 +2746,9 @@ def build_report(query, cg_client, sol_client, days=7):
                         wallet_clusters["infra_clusters"] = (
                             wallet_clusters.get("infra_clusters") or []) + _infra
                         wallet_clusters["insider_share_pct"] = round(_insider, 2)
+            if wallet_clusters:
+                for _cl in (wallet_clusters.get("clusters") or []) + (wallet_clusters.get("infra_clusters") or []):
+                    _cl.pop("_earliest_funding_at", None)
             metadata, metadata_notes = _await(fut_metadata, lambda: (None, []), "metadata")
             report["metadata"] = metadata
             report["notes"].extend(metadata_notes)

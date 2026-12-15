@@ -29,7 +29,8 @@ Optional: copy `.env.example` to `.env` and add a free CoinGecko Demo key
 Set `COINGECKO_TIER=pro` with a Pro/Analyst key to route to
 `pro-api.coingecko.com` with the `x-cg-pro-api-key` header. CoinGecko,
 Solana RPC, GeckoTerminal and Jupiter calls are recorded in a per-report
-provenance log (endpoint, cached/live, timestamp — failures included)
+provenance log (endpoint, cached/live, timestamp — failures included;
+trending/token-list fetches best-effort)
 shipped in the JSON report and the dashboard sources card.
 Without a key the core report still works on public rate limits (some onchain sections degrade to labelled notes, and `/report?demo=1` gives an instant offline SAMPLE report); affected
 sections say so explicitly instead of showing invented numbers.
