@@ -123,6 +123,18 @@ def _tool_result(text, structured=None, is_error=False):
     return result
 
 
+def _is_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) \
+        and v == v and v not in (float("inf"), float("-inf"))
+
+
+def _clamp_days(v):
+    try:
+        return min(90, max(1, int(v)))
+    except (TypeError, ValueError):
+        return 7
+
+
 def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
     """Pure-ish JSON-RPC dispatcher. Returns response dict or None (notification)."""
     if not isinstance(msg, dict):
@@ -131,8 +143,17 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
     method = msg.get("method")
     msg_id = msg.get("id")
     params = msg.get("params") or {}
+    if not isinstance(params, dict):
+        return {"jsonrpc": "2.0", "id": msg_id,
+                "error": {"code": -32602, "message": "params must be an object"}}
     if method is None:
-        return None  # response/notification from client: ignore
+        if "result" in msg or "error" in msg:
+            return None  # a response from the client: ignore
+        return {"jsonrpc": "2.0", "id": msg_id,
+                "error": {"code": -32600, "message": "invalid request: missing method"}}
+    if not isinstance(method, str):
+        return {"jsonrpc": "2.0", "id": msg_id,
+                "error": {"code": -32600, "message": "invalid request: method must be a string"}}
 
     def respond(result):
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
@@ -151,7 +172,9 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
     try:
         if method == "initialize":
             return respond({
-                "protocolVersion": params.get("protocolVersion") or PROTOCOL_VERSION,
+                "protocolVersion": params.get("protocolVersion")
+                if params.get("protocolVersion") in ("2024-11-05", "2025-03-26", "2025-06-18")
+                else PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
                 "serverInfo": SERVER_INFO,
             })
@@ -168,7 +191,7 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
                 query = str(args.get("query") or "").strip()
                 if not query:
                     return respond(_tool_result("analyze_token requires 'query'", is_error=True))
-                days = int(args.get("days") or 7)
+                days = _clamp_days(args.get("days"))
                 if build_fn is not None:
                     report = build_fn(query, days)
                 else:
@@ -176,10 +199,14 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
                     report = build_report(query, c, s, days=days)
                 return respond(_tool_result(render_markdown(report), _summary(report)))
             if name == "compare_tokens":
-                queries = [str(q) for q in (args.get("queries") or []) if str(q).strip()]
+                raw_queries = args.get("queries")
+                if not isinstance(raw_queries, list) or not all(isinstance(q, str) for q in raw_queries) \
+                        or len(raw_queries) > 10:
+                    return fail(-32602, "compare_tokens requires 'queries' to be a list of at most 10 strings")
+                queries = [q.strip() for q in raw_queries if q.strip()]
                 if len(queries) < 2:
                     return respond(_tool_result("compare_tokens requires at least 2 queries", is_error=True))
-                days = int(args.get("days") or 7)
+                days = _clamp_days(args.get("days"))
                 if compare_fn is not None:
                     reports = compare_fn(queries, days)
                 else:
@@ -191,6 +218,9 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
             if name == "check_swap_price_guard":
                 query = str(args.get("query") or "").strip()
                 quoted = args.get("quoted_price_usd")
+                trade = args.get("trade_size_usd", 1000)
+                if not _is_number(quoted) or not _is_number(trade):
+                    return fail(-32602, "quoted_price_usd and trade_size_usd must be finite numbers")
                 if not query or quoted is None:
                     return respond(_tool_result(
                         "check_swap_price_guard requires 'query' and 'quoted_price_usd'", is_error=True))
@@ -200,7 +230,8 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
                     c, s = clients()
                     report = build_report(query, c, s, days=7)
                 guard = evaluate_price_guard(
-                    report, float(quoted), float(args.get("trade_size_usd") or 1000))
+                    report, float(quoted), float(trade),
+                    side="sell" if str(args.get("side") or "buy").lower() == "sell" else "buy")
                 lines = [
                     f"Swap price-guard for {query}: {guard['verdict']}",
                     f"Spot (CoinGecko): ${guard['spot_usd']} · Quoted: ${guard['quoted_usd']}",
@@ -213,7 +244,10 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
                 address = str(args.get("address") or "").strip()
                 if not looks_like_mint(address):
                     return respond(_tool_result("wallet_check requires a base58 wallet address", is_error=True))
-                max_full = int(args.get("max_full") or 5)
+                try:
+                    max_full = min(10, max(0, int(args.get("max_full", 5))))
+                except (TypeError, ValueError):
+                    return fail(-32602, "max_full must be an integer 0..10")
                 if wallet_fn is not None:
                     wallet_report = wallet_fn(address, max_full)
                 else:
@@ -223,7 +257,9 @@ def handle_message(msg, build_fn=None, compare_fn=None, wallet_fn=None):
                          f"{wallet_report.get('evaluated_count')} fully evaluated"]
                 for h in wallet_report.get("holdings") or []:
                     label = h.get("symbol") or h.get("mint")
-                    verdict = f"{h.get('score')}/100 {h.get('band')}" if h.get("evaluated") else "not evaluated"
+                    verdict = (f"error: {h.get('error')}" if h.get("error")
+                             else f"{h.get('score')}/100 {h.get('band')}" if h.get("evaluated")
+                             else "not evaluated")
                     lines.append(f"- {label}: uiAmount={h.get('ui_amount')} risk={verdict}")
                 return respond(_tool_result("\n".join(lines), wallet_report))
             return respond(_tool_result(f"unknown tool: {name}", is_error=True))
@@ -242,6 +278,11 @@ def main():
         try:
             msg = json.loads(line)
         except ValueError:
+            sys.stdout.write(json.dumps({
+                "jsonrpc": "2.0", "id": None,
+                "error": {"code": -32700, "message": "parse error"},
+            }) + "\n")
+            sys.stdout.flush()
             continue
         response = handle_message(msg)
         if response is not None:

@@ -698,6 +698,35 @@ class TestSolanaTxSerializer(unittest.TestCase):
             build_unsigned_memo_tx("abc", JUP_MINT, "x")
 
 
+class TestRegressionFixes(unittest.TestCase):
+    def test_category_map_failure_returns_empty_not_crash(self):
+        client = CoingeckoClient(cache_dir=None)
+        with mock.patch.object(client, "_get", side_effect=ApiError("HTTP 429")) as m:
+            self.assertEqual(client.category_map(), {})
+            self.assertEqual(client.category_map(), {})  # failure NOT cached: retries
+            self.assertEqual(m.call_count, 2)
+
+    def test_price_guard_nan_and_bargain(self):
+        rep = _report(price=1.0, band="Low")
+        rep["pools"] = [{"reserve_usd": 100000.0}]
+        rep["flags"] = []
+        self.assertEqual(evaluate_price_guard(rep, float("nan"), 100)["verdict"], "BLOCK")
+        self.assertEqual(evaluate_price_guard(rep, 1.0, float("nan"))["verdict"], "BLOCK")
+        # bargain quote 15% BELOW spot must not BLOCK (adverse-only deviation)
+        self.assertEqual(evaluate_price_guard(rep, 0.85, 100)["verdict"], "ALLOW")
+        # sell side: quoted below spot is adverse
+        self.assertEqual(evaluate_price_guard(rep, 0.80, 100, side="sell")["verdict"], "BLOCK")
+
+    def test_mint_guard_and_unknown_flag(self):
+        flags = risk_flags({"price_usd": 1.0},
+                           {"exists": True, "authorities_unknown": True,
+                            "freeze_authority": None, "mint_authority": None, "extensions": []}, {})
+        titles = " ".join(f["title"] for f in flags)
+        self.assertIn("could not be verified", titles)
+        self.assertNotIn("revoked", titles)
+        self.assertFalse(any(f["level"] == "high" for f in flags))
+
+
 class TestWalletHoldings(unittest.TestCase):
     def test_sums_duplicate_mint_accounts(self):
         class FakeWalletSolana(SolanaClient):

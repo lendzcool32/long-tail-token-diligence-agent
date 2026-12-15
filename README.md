@@ -71,6 +71,19 @@ python app.py   # then /report?demo=1 (offline SAMPLE) · /api/report?q=bonk (JS
 python mcp_server.py                                      # MCP stdio server for other agents (4 tools)
 ```
 
+MCP client config (Claude Desktop / Cursor):
+
+```json
+{"mcpServers": {"token-diligence": {
+    "command": "python",
+    "args": ["C:/path/to/long-tail-token-diligence-agent/mcp_server.py"]}}}
+```
+
+(Use your real cloned path in `args`.) Blink endpoints live at
+`/api/actions/price-check` and `/api/actions/attest` (unsigned Memo
+attestation transactions — the wallet signs). Wallet checks:
+`/wallet?address=<pubkey>` in the dashboard or `--wallet` on the CLI.
+
 ## How CoinGecko API is used (core data source)
 
 Attributed in every memo/dashboard footer: *Market data via CoinGecko API*.
@@ -154,12 +167,12 @@ title sequence — play it, then cut to the terminal).
 | Time | Shot | Say |
 |---|---|---|
 | 0:00–0:10 | Title animation | "Solana tokens move fast. This checks one before you buy." |
-| 0:10–0:50 | Dashboard: `python app.py`, open JUP report | Gauge + flags, KPI cards, live price chart (numbers move — don't read old captures) |
-| 0:50–1:20 | Scroll: narrative + pools + deep checks | "$2.87M across top pools; authorities revoked; even Jupiter's metadata is still mutable — sourced, not asserted" |
-| 1:20–1:50 | CLI: `python agent.py solana` (native asset: no mint, honest n/a) then a raw JUP mint | Same checks via RPC keys or not |
-| 1:50–2:20 | Compare: `agent.py solana jupiter… --compare` | Side-by-side score table |
-| 2:20–2:40 | Watch: `--watch --interval 5 --max-checks 2` | "It acts on its own: alerts if price, risk band, authorities, or liquidity jump" |
-| 2:40–3:00 | `python -m unittest -v` → 80+ OK; attribution footer | "Judge-runnable from this README, zero installs" |
+| 0:10–0:50 | Dashboard **SAMPLE demo** (`/report?demo=1` — instant, no API roulette): gauge, flags-first, KPI cards, chart | "Flags explain the score before you scroll; every number is sourced" |
+| 0:50–1:20 | Scroll SAMPLE: narrative + pools + deep checks (classification, mutable metadata, Jupiter exit) | "Even Jupiter's metadata is mutable — deep checks catch what price charts miss" |
+| 1:20–1:50 | **Live** CLI one shot: `python agent.py bonk` (may take ~10s; if rate-limited, say so on camera and cut to `--sample`) | "Same engine, live data, honest failures — never a substituted token" |
+| 1:50–2:20 | Swap price-guard presets on the dashboard: Bad quote +8% → BLOCK, then Safe −1% → ALLOW | "It doesn't just score tokens — it gates the trade" |
+| 2:20–2:40 | Bonus surfaces, pick one: MCP `tools/list` or Blink `dial.to` link or wallet check | "Other agents can call it; wallets can open it as a Blink" |
+| 2:40–3:00 | `python -m unittest -v` → 80+ OK; attribution footer | "Judge-runnable from this README, zero installs, works offline in demo mode" |
 
 Demo video link (≤3 min, anyone-with-link):
 <!-- TODO(submitter): paste YouTube/Loom/X link here before submitting. -->
@@ -175,8 +188,8 @@ Live examples captured from real runs: [`example-jupiter-memo.md`](example-jupit
 
 ## Limitations (honest list)
 
-- Public no-key CoinGecko limits are strict; heavy demoing may 429 (retries + cache mitigate; a free key fixes it).
-- Holder concentration needs Analyst-plan endpoints; without a key the memo shows pool depth instead and says so.
+- Public no-key CoinGecko limits are strict; heavy demoing may 429 (short timeouts + cache mitigate; a free key fixes it; the default token falls back to labelled SAMPLE, and `/report?demo=1` always works instantly).
+- Holder concentration: without a key it uses public RPC `getTokenLargestAccounts`, which rate-limits hard (fast-fail + labelled note); with a key it uses CoinGecko `top_holders`. Either way shares are owner-classified when classification succeeds.
 - The score covers mint authority, liquidity, market structure and momentum — not contract audits, teams, or unlock schedules.
 - Pool reserves are the top-10 pools shown, labelled by source; GeckoTerminal fallback data is CoinGecko-family but not the CoinGecko Onchain API.
 

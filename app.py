@@ -65,7 +65,8 @@ def _trending_chips(cache, ttl=300):
         for entry in (data.get("data") or [])[:8]:
             rel = ((entry.get("relationships") or {}).get("base_token") or {}).get("data") or {}
             mint = (rel.get("id") or "").rsplit("_", 1)[-1]
-            name = ((entry.get("attributes") or {}).get("name") or "")[:40]
+            raw_name = ((entry.get("attributes") or {}).get("name") or "")[:40]
+            name = raw_name.split(" / ")[0].strip()[:20] or raw_name
             if mint:
                 items.append({"mint": mint, "name": name})
         if items:
@@ -78,9 +79,22 @@ def _trending_chips(cache, ttl=300):
 
 def make_handler(cg_client, sol_client, public_base=None):
     trending_cache = {"at": 0, "items": []}
+
+    def _fresh_clients():
+        # Per-request clients: provenance logs stay per-report (no cross-request
+        # contamination in server mode); disk cache still shared via cache_dir.
+        return (
+            CoingeckoClient(api_key=cg_client.api_key, tier=getattr(cg_client, "tier", None),
+                            cache_dir=cg_client.cache_dir, cache_ttl=cg_client.cache_ttl),
+            SolanaClient(rpc_url=sol_client.rpc_url),
+        )
     base = (public_base or os.environ.get("PUBLIC_BASE_URL") or "http://127.0.0.1:8000").rstrip("/")
 
     class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.request.settimeout(30)
+
         def log_message(self, fmt, *args):
             pass
 
@@ -95,7 +109,7 @@ def make_handler(cg_client, sol_client, public_base=None):
             self.wfile.write(data)
 
         def _send_json(self, payload, status=200, action_headers=False):
-            headers = ACTIONS_HEADERS if action_headers else {"Access-Control-Allow-Origin": "*"}
+            headers = ACTIONS_HEADERS if action_headers else {}
             self._send(json.dumps(payload), "application/json", status=status, extra_headers=headers)
 
         def do_OPTIONS(self):
@@ -127,7 +141,8 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 report = sample_report()
                 report["days"] = days
             else:
-                report = build_report(query, cg_client, sol_client, days=days)
+                _cg2, _sol2 = _fresh_clients()
+                report = build_report(query, _cg2, _sol2, days=days)
             report["public_base"] = base
             quoted = (qs.get("quoted_price") or [None])[0]
             trade = (qs.get("trade_usd") or [None])[0]
@@ -144,8 +159,13 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 self._dispatch_get()
             except Exception as exc:  # never drop the connection on unexpected errors
                 try:
-                    q = (parse_qs(urlparse(self.path).query).get("q") or [""])[0]
-                    self._error_page(q, f"internal error: {exc}", status=500)
+                    _path = urlparse(self.path).path
+                    if _path.startswith("/api/"):
+                        self._send_json({"error": f"internal error: {exc}"}, status=500,
+                                        action_headers=_path.startswith("/api/actions"))
+                    else:
+                        q = (parse_qs(urlparse(self.path).query).get("q") or [""])[0]
+                        self._error_page(q, f"internal error: {exc}", status=500)
                 except Exception:
                     pass
 
@@ -183,10 +203,14 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
             if path == "/wallet":
                 address = (qs.get("address") or [""])[0].strip()
                 if not address:
-                    self._send("<!DOCTYPE html><meta charset='utf-8'><p>Missing ?address= wallet.</p>", status=400)
+                    self._error_page("wallet", "Missing ?address= wallet pubkey", status=400)
+                    return
+                if not looks_like_mint(address):
+                    self._error_page("wallet", "Invalid wallet address (expected base58 pubkey)", status=400)
                     return
                 try:
-                    wallet_report = build_wallet_report(address, cg_client, sol_client)
+                    _cgw, _solw = _fresh_clients()
+                    wallet_report = build_wallet_report(address, _cgw, _solw)
                 except ApiError as exc:
                     self._error_page(address, exc)
                     return
@@ -213,7 +237,7 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                     report["trending"] = _trending_chips(trending_cache)
                 self._send(render_dashboard(report))
                 return
-            self._send("Not found", "text/plain; charset=utf-8", status=404)
+            self._error_page("", "Not found — this path does not exist.", status=404)
 
         def _handle_blink_get(self, qs, action):
             try:
@@ -224,6 +248,12 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
             snap = report.get("snapshot", {}) or {}
             symbol = snap.get("symbol") or query
             name = snap.get("name") or query
+            if action == "price" and not report.get("price_guard") and snap.get("price_usd"):
+                # Blink GET must never answer guard=n/a: default to spot quote, $2,500 size.
+                try:
+                    report["price_guard"] = evaluate_price_guard(report, float(snap["price_usd"]), 2500)
+                except (TypeError, ValueError):
+                    pass
             top_flags = ", ".join(f.get("title", "") for f in (report.get("flags") or [])[:2])
             if action == "price":
                 guard = report.get("price_guard") or {}
@@ -277,6 +307,8 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
             except (ValueError, UnicodeDecodeError):
+                body = {}
+            if not isinstance(body, dict):
                 body = {}
             account = body.get("account") or ""
             try:

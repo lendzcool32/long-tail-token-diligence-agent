@@ -156,8 +156,8 @@ def main(argv=None):
         return run_watch(args.query[0], cg, sol, days=args.days,
                          interval=max(args.interval, 1), max_checks=args.max_checks)
 
-    print("Fetching CoinGecko + Solana data (public limits: ~2-15s; SAMPLE mode is instant)…",
-          file=sys.stderr)
+    if not args.sample:
+        print("Fetching CoinGecko + Solana data (public limits: ~2-15s)…", file=sys.stderr)
     try:
         if args.wallet:
             payload = build_wallet_report(args.wallet, cg, sol)

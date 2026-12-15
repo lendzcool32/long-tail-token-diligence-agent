@@ -73,5 +73,32 @@ class TestMcpDispatcher(unittest.TestCase):
         self.assertTrue(resp["result"]["isError"])
 
 
+    def test_compare_queries_string_rejected(self):
+        resp = handle_message(
+            {"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+             "params": {"name": "compare_tokens", "arguments": {"queries": "sol,jup"}}},
+            compare_fn=lambda q, d: [],
+        )
+        self.assertEqual(resp["error"]["code"], -32602)
+
+    def test_days_clamped(self):
+        seen = {}
+
+        def fake_build(query, days):
+            seen["days"] = days
+            return _fake_report(query, days)
+
+        handle_message(
+            {"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+             "params": {"name": "analyze_token", "arguments": {"query": "x", "days": 99999}}},
+            build_fn=fake_build,
+        )
+        self.assertEqual(seen["days"], 90)
+
+    def test_missing_method_with_id_is_error(self):
+        resp = handle_message({"jsonrpc": "2.0", "id": 10})
+        self.assertEqual(resp["error"]["code"], -32600)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -96,6 +96,14 @@ class TestDashboard(unittest.TestCase):
         self.assertIn('id="checking"', out)
         self.assertIn("Checking token", out)
 
+    def test_unknown_authorities_rendered_honestly(self):
+        rep = fixture_report()
+        rep["mint"] = {"exists": True, "ui_supply": 1000.0, "decimals": 6,
+                       "mint_authority": None, "freeze_authority": None,
+                       "authorities_unknown": True, "owner_program": "Tokenkeg", "extensions": []}
+        out = render_dashboard(rep)
+        self.assertIn("unknown (not read)", out)
+
     def test_svg_chart_needs_two_points(self):
         self.assertIn("No chart series", svg_price_chart([[1, 1.0]]))
         self.assertIn("<polyline", svg_price_chart([[1, 1.0], [2, 2.0], [3, 1.5]]))

@@ -36,10 +36,12 @@ class ApiError(Exception):
 
 
 def _safe_url(url):
-    """scheme://host only — never leak path/query secrets (RPC keys) into errors."""
+    """scheme://host only — never leak path/query/userinfo secrets into errors."""
     try:
         parts = urllib.parse.urlsplit(url)
-        return f"{parts.scheme}://{parts.netloc}"
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+        return f"{parts.scheme}://{host}{port}"
     except Exception:
         return "<url>"
 
@@ -60,7 +62,10 @@ def http_json(url, *, method="GET", body=None, headers=None, timeout=20, retries
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            raw = exc.read().decode("utf-8", "replace")
+            try:
+                raw = exc.read().decode("utf-8", "replace")
+            except Exception:
+                raw = ""
             retryable = exc.code == 429 or 500 <= exc.code < 600
             if retryable and attempt < retries:
                 wait = 1.0 * (attempt + 1)
@@ -170,7 +175,7 @@ class CoingeckoClient:
         return self._get("/ping")
 
     def search(self, query):
-        data = self._get("/search", {"query": query})
+        data = self._get("/search", {"query": query}, timeout=6, retries=0)
         return data.get("coins", []) if isinstance(data, dict) else []
 
     def coin_by_contract(self, network, address):
@@ -198,7 +203,7 @@ class CoingeckoClient:
                 }
             except ApiError:
                 pass  # never cache failures: retry on the next report
-        return self._category_map_cache
+        return getattr(self, "_category_map_cache", None) or {}
 
     def coin(self, coin_id):
         return self._get(
@@ -262,7 +267,7 @@ class CoingeckoClient:
         return self._get(
             f"/onchain/networks/{urllib.parse.quote(network, safe='')}"
             f"/tokens/{urllib.parse.quote(address, safe='')}/pools",
-            {"page": 1},
+            {"page": 1}, timeout=10, retries=1,
         )
 
 
@@ -344,6 +349,10 @@ class SolanaClient:
             timeout=6,
             retries=0,
         )
+        if isinstance(payload, dict) and payload.get("error"):
+            err = payload["error"]
+            raise ApiError(f"Solana RPC error for getTokenLargestAccounts: "
+                           f"{err.get('message') if isinstance(err, dict) else err}")
         return parse_largest_accounts(payload)
 
     def classify_largest(self, accounts, supply_ui=None):
@@ -364,6 +373,8 @@ class SolanaClient:
                 [addrs, {"encoding": "jsonParsed", "commitment": "finalized"}],
             )
             values = ((payload.get("result") or {}).get("value") or [])
+            if len(values) != len(addrs):
+                return accounts, None  # non-conforming RPC: bail unclassified
             owners = {}
             for entry, addr in zip(values, addrs):
                 parsed = (((entry or {}).get("data") or {}).get("parsed") or {})
@@ -413,6 +424,14 @@ class SolanaClient:
                 }
                 by_mint[mint] = entry
                 holdings.append(entry)
+        try:
+            bal = self.rpc("getBalance", [wallet_address, {"commitment": "finalized"}])
+            lamports = ((bal.get("result") or {}).get("value")) or 0
+            if lamports:
+                holdings.append({"mint": SOL_MINT, "ui_amount": lamports / 1e9,
+                                 "decimals": 9, "token_program": "native"})
+        except (ApiError, AttributeError, TypeError):
+            pass
         holdings.sort(key=lambda h: h["ui_amount"] or 0, reverse=True)
         return holdings[:200]  # cap dust-attacked wallets; largest first
 
@@ -682,7 +701,7 @@ class GeckoTerminalClient:
             f"{urllib.parse.quote(mint_address, safe='')}/pools"
             f"?page=1&limit={int(limit)}"
         )
-        data = http_json(url)
+        data = http_json(url, timeout=8, retries=0)
         return parse_pools(data, mint_address)
 
 
@@ -915,7 +934,7 @@ def resolve_coin(client, query):
     """
     try:
         detail = client.coin(query)
-        if detail.get("id"):
+        if isinstance(detail, dict) and detail.get("id"):
             return detail["id"], detail
     except ApiError as exc:
         if "404" not in str(exc):
@@ -935,17 +954,20 @@ def resolve_coin(client, query):
     if len(matches) > 1:
         # Ambiguous symbol (e.g. PEPE on ETH vs SOL): prefer the deployment
         # with a Solana platform instead of silently taking search order.
-        for cand in matches[:2]:
+        for cand in matches[:3]:
             try:
                 cand_detail = client.coin(cand["id"])
             except ApiError:
                 continue
-            platforms = cand_detail.get("platforms") or {}
+            platforms = (cand_detail.get("platforms") or {}) if isinstance(cand_detail, dict) else {}
             if isinstance(platforms, dict) and platforms.get("solana"):
                 pick, detail = cand, cand_detail
                 break
     coin_id = pick["id"]
-    return coin_id, (detail or client.coin(coin_id))
+    fetched = detail or client.coin(coin_id)
+    if not isinstance(fetched, dict):
+        raise ApiError("unexpected CoinGecko coin payload (not an object)")
+    return coin_id, fetched
 
 
 def extract_snapshot(detail):
@@ -1270,18 +1292,19 @@ def risk_flags(snapshot, mint_info, stats, pools=None, total_pool_reserve_usd=No
         top10 = concentration.get("top10_pct")
         wallet_top10 = concentration.get("wallet_top10_pct")
         if wallet_top10 is not None:
-            detail = (f"Owner-classified free-to-sell share (raw token accounts incl. pool "
-                      f"vaults: {top10:.1f}% vs wallet-classified {wallet_top10:.1f}%).")
+            raw_part = f"{top10:.1f}%" if top10 is not None else "n/a"
+            detail = (f"Owner-classified wallet share within the top-10 token accounts "
+                      f"(raw incl. pool vaults: {raw_part} vs wallet-classified {wallet_top10:.1f}%).")
             if wallet_top10 >= 80:
-                add("high", f"Top 10 wallets hold {wallet_top10:.1f}% of supply", detail)
+                add("high", f"Wallet-classified share of top-10 accounts: {wallet_top10:.1f}%", detail)
             elif wallet_top10 >= 50:
-                add("medium", f"Top 10 wallets hold {wallet_top10:.1f}% of supply", detail)
+                add("medium", f"Wallet-classified share of top-10 accounts: {wallet_top10:.1f}%", detail)
             elif wallet_top10 >= 25:
-                add("low", f"Top 10 wallets hold {wallet_top10:.1f}% of supply", detail)
-        if top10 is not None and top10 >= 65:
+                add("low", f"Wallet-classified share of top-10 accounts: {wallet_top10:.1f}%", detail)
+        if top10 is not None and top10 >= 65 and (wallet_top10 is None or wallet_top10 < 50):
             add("medium", f"Top 10 token accounts hold {top10:.1f}% of supply (raw)",
                 "Includes pool vaults/CEX/vesting wallets, so this is an upper bound — still, exit liquidity is concentrated.")
-        elif top10 is not None and top10 >= 40:
+        elif top10 is not None and top10 >= 40 and (wallet_top10 is None or wallet_top10 < 50):
             add("low", f"Top 10 token accounts hold {top10:.1f}% of supply",
                 "Includes pool vaults/CEX wallets; verify who the largest accounts belong to.")
 
@@ -1395,7 +1418,7 @@ def parse_jupiter_quote(payload):
 
 
 def evaluate_price_guard(report, quoted_price_usd, trade_size_usd,
-                         max_deviation_pct=2.0, max_impact_pct=3.0):
+                         max_deviation_pct=2.0, max_impact_pct=3.0, side="buy"):
     """Pre-trade swap guard: quoted execution price vs grounded reference.
 
     Deterministic math only: deviation vs CoinGecko spot, estimated impact
@@ -1412,7 +1435,11 @@ def evaluate_price_guard(report, quoted_price_usd, trade_size_usd,
     # for balanced pools. Documented approximation — labelled as estimate.
     depth = (max((p.get("reserve_usd") or 0 for p in pools), default=0) or 0) / 2 or None
     reasons = []
-    invalid = quoted is None or quoted <= 0 or size <= 0
+
+    def _finite(v):
+        return isinstance(v, (int, float)) and v == v and v not in (float("inf"), float("-inf"))
+
+    invalid = not (_finite(spot) and _finite(quoted) and _finite(size)) or quoted <= 0 or size <= 0
     if quoted is not None and quoted <= 0:
         reasons.append("quoted price must be positive")
     if size <= 0:
@@ -1421,7 +1448,10 @@ def evaluate_price_guard(report, quoted_price_usd, trade_size_usd,
     impact_pct = None
     max_safe_usd = None
     if spot and quoted:
-        deviation_pct = round(abs(quoted - spot) / spot * 100, 3)
+        # Signed ADVERSE deviation only: for a buy, quoted ABOVE spot is bad
+        # (a bargain quote below spot must never BLOCK); mirror for sells.
+        adverse = (quoted - spot) / spot * 100 if side != "sell" else (spot - quoted) / spot * 100
+        deviation_pct = round(adverse, 3)
     else:
         reasons.append("reference/quote price unavailable — cannot verify execution price")
     if depth and size > 0:
@@ -1431,10 +1461,8 @@ def evaluate_price_guard(report, quoted_price_usd, trade_size_usd,
     mint = report.get("mint") or {}
     high_flags = [f for f in report.get("flags", []) if f.get("level") == "high"]
     freeze_active = bool(mint.get("freeze_authority"))
-    if deviation_pct is not None and deviation_pct > max(5.0, 2 * max_deviation_pct):
-        reasons.append(f"quote deviates {deviation_pct:.2f}% from CoinGecko spot (limit {max_deviation_pct}%)")
-    elif deviation_pct is not None and deviation_pct > max_deviation_pct:
-        reasons.append(f"quote deviates {deviation_pct:.2f}% from CoinGecko spot (limit {max_deviation_pct}%)")
+    if deviation_pct is not None and deviation_pct > max_deviation_pct:
+        reasons.append(f"adverse quote deviation {deviation_pct:.2f}% vs CoinGecko spot (limit {max_deviation_pct}%, side={side})")
     if impact_pct is not None and impact_pct > max_impact_pct:
         reasons.append(f"estimated price impact {impact_pct:.2f}% at ${size:,.0f} vs deepest pool (limit {max_impact_pct}%)")
     if not depth:
@@ -1444,7 +1472,7 @@ def evaluate_price_guard(report, quoted_price_usd, trade_size_usd,
     for flag in high_flags:
         reasons.append(f"high-severity flag: {flag.get('title')}")
     if report.get("band") in ("Medium", "High"):
-        reasons.append(f"token risk band is {report.get('band')} (score {report.get('score')})")
+        reasons.append(f"token risk band is {report.get('band')} (score {report.get('score')}) — caution advised")
 
     if invalid or (deviation_pct is not None and deviation_pct > 10) \
             or (impact_pct is not None and impact_pct > 10) or freeze_active or high_flags:
@@ -1452,7 +1480,7 @@ def evaluate_price_guard(report, quoted_price_usd, trade_size_usd,
     elif deviation_pct is None or depth is None \
             or (deviation_pct is not None and deviation_pct > max_deviation_pct) \
             or (impact_pct is not None and impact_pct > max_impact_pct) \
-            or report.get("band") in ("Medium", "High"):
+            or report.get("band") == "High":
         verdict = "WARN"
     else:
         verdict = "ALLOW"
@@ -1464,7 +1492,10 @@ def evaluate_price_guard(report, quoted_price_usd, trade_size_usd,
         "trade_size_usd": size,
         "deviation_pct": deviation_pct,
         "estimated_impact_pct": impact_pct,
-        "deepest_pool_reserve_usd": depth,
+        "token_side_depth_usd": depth,
+        "deepest_pool_reserve_usd": (depth * 2 if depth else None),
+        "side": side,
+        "citations": [f"CoinGecko spot price_usd={spot}", f"deepest pool reserve_usd≈{depth * 2 if depth else None} (token-side est. {depth})"],
         "max_safe_trade_usd": max_safe_usd,
         "reasons": reasons,
         "score": report.get("score"),
@@ -1482,7 +1513,28 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
     for holding in holdings:
         holding.update({"evaluated": False, "score": None, "band": None, "symbol": None,
                         "name": None, "price_usd": None, "error": None})
-    targets = [h for h in holdings if (h.get("ui_amount") or 0) > 0][:max_full]
+    # Rank by estimated USD value (batched CG simple prices): ranking by raw
+    # uiAmount across tokens is meaningless (dust tokens dwarf SOL value).
+    prices = {}
+    try:
+        _mints = [h["mint"] for h in holdings if h.get("mint")][:200]
+        for _i in range(0, len(_mints), 50):
+            resp = cg_client._get(
+                "/simple/token_price/solana",
+                {"contract_addresses": ",".join(_mints[_i:_i + 50]), "vs_currencies": "usd"},
+                timeout=10, retries=1,
+            )
+            for _mint, _vals in (resp or {}).items():
+                if isinstance(_vals, dict):
+                    prices[_mint] = _to_float(_vals.get("usd"))
+    except ApiError:
+        prices = {}
+    ranking = "usd_value (CoinGecko simple/token_price)" if prices else "ui_amount (prices unavailable)"
+    for h in holdings:
+        h["price_usd"] = prices.get(h.get("mint"))
+        h["usd_value"] = round((h.get("ui_amount") or 0) * h["price_usd"], 2) if h.get("price_usd") else None
+    holdings.sort(key=lambda h: (h.get("usd_value") is None, -(h.get("usd_value") or 0)))
+    targets = [h for h in holdings if (h.get("ui_amount") or 0) > 0][:max(0, min(max_full, 10))]
     if targets:
         from concurrent.futures import ThreadPoolExecutor
 
@@ -1501,7 +1553,8 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
 
         with ThreadPoolExecutor(max_workers=min(4, len(targets))) as executor:
             list(executor.map(_evaluate, targets))
-    return {"address": wallet_address, "holdings": holdings, "evaluated_count": len(targets)}
+    return {"address": wallet_address, "holdings": holdings,
+            "evaluated_count": len(targets), "ranking": ranking}
 
 
 def build_report(query, cg_client, sol_client, days=7):
@@ -1529,6 +1582,8 @@ def build_report(query, cg_client, sol_client, days=7):
         "notes": [],
         "sources": [],
     }
+    _cg_prov_start = len(getattr(cg_client, "provenance", []) or [])
+    _sol_prov_start = len(getattr(sol_client, "provenance", []) or [])
     snapshot = {}
     mint_address = None
 
@@ -1584,8 +1639,11 @@ def build_report(query, cg_client, sol_client, days=7):
                 report["sources"].append(f"https://www.coingecko.com/en/coins/{detail['id']}")
                 report["notes"].append("Resolved mint via CoinGecko /coins/solana/contract/{address}.")
                 contracted = True
-        except ApiError:
-            pass
+        except ApiError as exc:
+            report["notes"].append(
+                f"CoinGecko contract lookup for this mint failed ({exc}); "
+                "market snapshot may be empty — Solana RPC checks below still ran."
+            )
         if contracted:
             _fetch_chart_and_comparables(detail["id"], snapshot)
         elif cg_client.api_key:
@@ -1596,7 +1654,7 @@ def build_report(query, cg_client, sol_client, days=7):
                     snapshot = {
                         "name": attrs.get("name"),
                         "symbol": (attrs.get("symbol") or "").upper() or None,
-                        "price_usd": float(attrs["price_usd"]) if attrs.get("price_usd") else None,
+                        "price_usd": _to_float(attrs.get("price_usd")),
                         "coingecko_id": None,
                         "categories": [],
                         "solana_mint": query,
@@ -1803,8 +1861,8 @@ def build_report(query, cg_client, sol_client, days=7):
     report["score"] = score
     report["band"] = band
     report["provenance"] = (
-        list(getattr(cg_client, "provenance", []) or [])
-        + list(getattr(sol_client, "provenance", []) or [])
+        list(getattr(cg_client, "provenance", []) or [])[_cg_prov_start:]
+        + list(getattr(sol_client, "provenance", []) or [])[_sol_prov_start:]
     )[-100:]  # per-report slice: never ship the server's whole history
     report["narrative"] = build_narrative(report)
     return report
@@ -1899,7 +1957,7 @@ def build_narrative(report):
             f"Token metadata is mutable by update authority {metadata.get('update_authority')} — "
             "name, symbol and URI can be changed after launch."
         )
-    pool_dates = sorted(p.get("created_at") for p in (report.get("pools") or []) if p.get("created_at"))
+    pool_dates = sorted(str(p.get("created_at")) for p in (report.get("pools") or []) if p.get("created_at"))
     if pool_dates:
         sentences.append(f"The oldest of its top pools dates to {pool_dates[0][:10]}.")
     sentences.append(
@@ -2122,7 +2180,7 @@ def render_markdown(report):
             if metadata.get("exists"):
                 lines.append(
                     f"- Metaplex metadata (PDA `{metadata.get('pda')}`): name={metadata.get('name')!r} "
-                    f"symbol={metadata.get('symbol')!r} mutable={metadata.get('is_mutable')} "
+                    f"symbol={metadata.get('symbol')!r} mutable={str(metadata.get('is_mutable')).lower()} "
                     f"update_authority=`{metadata.get('update_authority')}`"
                 )
             else:
@@ -2131,7 +2189,7 @@ def render_markdown(report):
         if gt_info:
             lines.append(
                 f"- GeckoTerminal intel (CoinGecko onchain info): gt_score={gt_info.get('gt_score')} "
-                f"honeypot={gt_info.get('is_honeypot')} developer_holding={gt_info.get('developer_holding_percentage')}% "
+                f"honeypot={str(gt_info.get('is_honeypot')).lower()} developer_holding={gt_info.get('developer_holding_percentage')}% "
                 f"holders={gt_info.get('holders')}"
             )
         exit_info = report.get("exit_slippage") or {}
@@ -2150,8 +2208,8 @@ def render_markdown(report):
         lines += [
             f"- Supply (uiAmount): {mint.get('ui_supply')}",
             f"- Decimals: {mint.get('decimals')}",
-            f"- Mint authority: `{mint.get('mint_authority') or 'none (revoked)'}`",
-            f"- Freeze authority: `{mint.get('freeze_authority') or 'none (revoked)'}`",
+            f"- Mint authority: `{mint.get('mint_authority') or ('unknown (not read)' if mint.get('authorities_unknown') else 'none (revoked)')}`",
+            f"- Freeze authority: `{mint.get('freeze_authority') or ('unknown (not read)' if mint.get('authorities_unknown') else 'none (revoked)')}`",
         ]
         if mint.get("note"):
             lines.append(f"- Note: {mint['note']}")

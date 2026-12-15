@@ -35,6 +35,8 @@ def build_unsigned_memo_tx(fee_payer_b58, blockhash_b58, memo_text):
     if len(fee_payer) != 32 or len(blockhash) != 32 or len(memo_program) != 32:
         raise ValueError("fee payer, blockhash and memo program must be 32-byte base58 keys")
     data = memo_text.encode("utf-8")
+    if len(data) > 1000:
+        raise ValueError("memo too large for a Solana transaction (max 1000 bytes)")
     message = (
         bytes([1, 0, 1])                       # header: 1 sig, 0 readonly-signed, 1 readonly-unsigned
         + _shortvec(2)                         # account keys
@@ -43,7 +45,7 @@ def build_unsigned_memo_tx(fee_payer_b58, blockhash_b58, memo_text):
         + blockhash                            # recent blockhash
         + _shortvec(1)                         # one instruction
         + bytes([1])                           # programId index = memo program
-        + _shortvec(1) + bytes([0])            # accounts: [feePayer]
+        + _shortvec(0)                         # accounts: canonical Memo carries none
         + _shortvec(len(data)) + data          # memo bytes
     )
     tx = _shortvec(1) + b"\x00" * 64 + message
