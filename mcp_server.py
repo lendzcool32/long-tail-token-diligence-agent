@@ -97,7 +97,8 @@ TOOLS = [
 
 def _clients():
     load_dotenv()
-    cg = CoingeckoClient(api_key=os.environ.get("COINGECKO_API_KEY"), cache_dir=".cache")
+    _cache_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache")
+    cg = CoingeckoClient(api_key=os.environ.get("COINGECKO_API_KEY"), cache_dir=_cache_dir)
     sol = SolanaClient(rpc_url=os.environ.get("SOLANA_RPC_URL", DEFAULT_RPC_URL))
     return cg, sol
 

@@ -875,6 +875,35 @@ class TestAwaitAndIntegration(unittest.TestCase):
         self.assertGreaterEqual(rep["data_completeness"]["sections_present"], 3)
 
 
+class TestWalletMajorsFirst(unittest.TestCase):
+    def test_sol_and_usdc_always_evaluated_despite_dust(self):
+        class FakeSol(SolanaClient):
+            def wallet_holdings(self, addr):
+                self._wallet_errors = []
+                return [
+                    {"mint": "Junk1111111111111111111111111111111111111", "ui_amount": 1e12,
+                     "decimals": 6, "token_program": "t"},
+                    {"mint": "So11111111111111111111111111111111111111112", "ui_amount": 5.0,
+                     "decimals": 9, "token_program": "native"},
+                    {"mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "ui_amount": 100.0,
+                     "decimals": 6, "token_program": "t"},
+                ]
+
+        class FakeCG:
+            def _get(self, *a, **k):
+                raise ApiError("HTTP 429 prices unavailable")
+
+        fake_report = {"snapshot": {"symbol": "X", "name": "X", "price_usd": 1.0},
+                       "score": 5, "band": "Low"}
+        with mock.patch.object(diligence, "build_report", return_value=fake_report), \
+                mock.patch.object(diligence, "http_json", return_value={"tokens": []}):
+            rep = diligence.build_wallet_report("Wallet111", FakeCG(), FakeSol(), max_full=2)
+        evaluated_mints = [h["mint"] for h in rep["holdings"] if h["evaluated"]]
+        self.assertIn("So11111111111111111111111111111111111111112", evaluated_mints)
+        self.assertIn("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", evaluated_mints)
+        self.assertEqual(rep["evaluated_count"], 2)
+
+
 class TestWalletHoldings(unittest.TestCase):
     def test_sums_duplicate_mint_accounts(self):
         class FakeWalletSolana(SolanaClient):

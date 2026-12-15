@@ -195,6 +195,15 @@ def main(argv=None):
         print(f"error: {exc}", file=sys.stderr)
         print("hint: CoinGecko public limits are strict; set a free key via "
               "COINGECKO_API_KEY (see .env.example) and wait/retry.", file=sys.stderr)
+        if args.out and not args.compare and not args.wallet and not args.sample and args.query:
+            try:
+                with open(args.out, "w", encoding="utf-8") as fh:
+                    fh.write(f"# Lookup failed — {args.query[0]}\n\n{exc}\n\n"
+                             "Hint: public API limits are strict. Wait a minute and retry, set a free "
+                             "COINGECKO_API_KEY in .env, or run `python agent.py --sample` for the offline demo.\n")
+                print(f"[wrote error memo to {args.out}]", file=sys.stderr)
+            except OSError:
+                pass
         return 2
 
     if args.price_guard is not None and isinstance(payload, dict):

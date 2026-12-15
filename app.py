@@ -238,8 +238,11 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                 _rows = ""
                 for _r in reports:
                     if _r.get("error"):
+                        _err_txt = ("Rate-limited live lookup failed — retry shortly or open the SAMPLE demo"
+                                    if "429" in str(_r.get("error"))
+                                    else "Error: " + str(_r.get("error"))[:140])
                         _rows += (f"<tr><td>{html_mod.escape(str(_r.get('query')))}</td>"
-                                  f"<td colspan='5'>Error: {html_mod.escape(str(_r.get('error'))[:140])}</td></tr>")
+                                  f"<td colspan='5'>{html_mod.escape(_err_txt)}</td></tr>")
                         continue
                     _s = _r.get("snapshot", {}) or {}
                     _top = next((f.get("title") for f in (_r.get("flags") or [])
@@ -253,6 +256,11 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                         f"<td>{_p_txt}</td><td>{_m_txt}</td><td>{_r.get('score')}/100 {html_mod.escape(str(_r.get('band')))}</td>"
                         f"<td>{html_mod.escape(str(_top))}</td></tr>"
                     )
+                _any_sample = any(
+                    not _r.get("error") and "SAMPLE" in str((_r.get("snapshot") or {}).get("name") or "")
+                    for _r in reports)
+                _banner = ("<p><b>⚠ One row is the labelled SAMPLE fixture (live lookup failed).</b></p>"
+                           if _any_sample else "")
                 text = render_compare_markdown(reports)
                 self._send(
                     "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
@@ -262,7 +270,7 @@ a{{color:#7dd3fc}}</style></head><body><div class="card">
                     "table{border-collapse:collapse;width:100%}th,td{padding:8px;border-bottom:1px solid rgba(255,255,255,.1);text-align:left}"
                     "pre{white-space:pre-wrap;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);"
                     "border-radius:14px;padding:16px;overflow-x:auto} a{color:#7dd3fc}</style></head><body><main>"
-                    f"<p><a href='/'>← Token check</a></p><table><thead><tr><th>Token</th><th>Price</th><th>Market cap</th>"
+                    f"<p><a href='/'>← Token check</a></p>{_banner}<table><thead><tr><th>Token</th><th>Price</th><th>Market cap</th>"
                     f"<th>Risk score</th><th>Top flag</th></tr></thead><tbody>{_rows}</tbody></table>"
                     f"<details><summary>Markdown version</summary><pre>{html_mod.escape(text)}</pre></details>"
                     "</main></body></html>"

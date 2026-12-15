@@ -458,8 +458,8 @@ class SolanaClient:
                              "decimals": 9, "token_program": "native"}
                     by_mint[SOL_MINT] = entry
                     holdings.append(entry)
-        except (ApiError, AttributeError, TypeError):
-            pass
+        except (ApiError, AttributeError, TypeError) as exc:
+            self._wallet_errors.append(f"native SOL balance: {exc}")
         holdings.sort(key=lambda h: h["ui_amount"] or 0, reverse=True)
         return holdings  # uncapped here; USD ranking + display caps happen in build_wallet_report/UI
 
@@ -1630,7 +1630,13 @@ def build_wallet_report(wallet_address, cg_client, sol_client, max_full=5, days=
                if holdings and _priced >= max(1, len(holdings) // 2)
                else "ui_amount (prices unavailable for most holdings)")
     holdings.sort(key=lambda h: (h.get("usd_value") is None, -(h.get("usd_value") or 0)))
-    targets = [h for h in holdings if (h.get("ui_amount") or 0) > 0][:max(0, min(max_full, 10))]
+    _ranked = [h for h in holdings if (h.get("ui_amount") or 0) > 0]
+    # Majors-first guarantee: native SOL + USDC are always evaluated when
+    # present, even if dust tokens outrank them by raw units/USD estimate.
+    _majors = [h for h in _ranked if h.get("mint") in (SOL_MINT, USDC_MINT)]
+    _majors.sort(key=lambda h: (SOL_MINT, USDC_MINT).index(h["mint"]))
+    _rest = [h for h in _ranked if h.get("mint") not in (SOL_MINT, USDC_MINT)]
+    targets = (_majors + _rest)[:max(0, min(max_full, 10))]
     if targets:
         from concurrent.futures import ThreadPoolExecutor
 
